@@ -195,6 +195,7 @@ private:
     std::string current_input_id_;
     std::vector<std::string> phase_stack_;
     std::vector<metrics::TargetProcess> targets_;
+    std::vector<pid_t> ever_attached_pids_;
     std::vector<EventRecord> events_;
     std::vector<ToolExecutionRecord> io_records_;
     std::vector<StorageCheckpointRecord> storage_checkpoints_;

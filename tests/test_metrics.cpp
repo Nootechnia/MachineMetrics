@@ -147,6 +147,9 @@ MM_TEST(disjoint_process_tree_prevents_parent_child_double_counting) {
         dev, {{parent_pid, "parent", true, false}});
     const auto snap_split = mm::metrics::capture_snapshot(
         dev, {{parent_pid, "parent", true, false}, {child_pid, "child", true, false}});
+    // Simulate child detached while still exiting: extra_excluded_pids keeps parent from re-absorbing it.
+    const auto snap_detached = mm::metrics::capture_snapshot(
+        dev, {{parent_pid, "parent", true, false}}, {child_pid});
 
     ::kill(child_pid, SIGKILL);
     int status = 0;
@@ -154,6 +157,9 @@ MM_TEST(disjoint_process_tree_prevents_parent_child_double_counting) {
 
     MM_CHECK(snap_combined.processes.size() == 1);
     MM_CHECK(snap_split.processes.size() == 2);
+    MM_CHECK(snap_detached.processes.size() == 1);
+    MM_CHECK(snap_detached.processes[0].memory.process_count ==
+             snap_split.processes[0].memory.process_count);
 
     // Total process count across disjoint targets must match the single combined tree count.
     const uint32_t split_proc_count =

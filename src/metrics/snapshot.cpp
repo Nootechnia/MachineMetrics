@@ -5,7 +5,8 @@
 namespace mm::metrics {
 
 RawSnapshot capture_snapshot(const DeviceProfile& profile,
-                             const std::vector<TargetProcess>& targets) {
+                             const std::vector<TargetProcess>& targets,
+                             const std::vector<pid_t>& extra_excluded_pids) {
     RawSnapshot snap;
     snap.timestamp_ns = monotonic_now_ns();
     snap.cpu_system = sample_cpu_system(profile);
@@ -14,13 +15,19 @@ RawSnapshot capture_snapshot(const DeviceProfile& profile,
     snap.gpu = sample_gpu(profile);
     snap.power = sample_power_thermal(profile);
 
-    // Collect all explicitly tracked root PIDs so that parent targets with include_children=true
-    // prune child subtrees owned by more-specific tracked targets (disjoint partition, zero double-counting).
+    // Collect all explicitly tracked (and previously detached) root PIDs so parent targets with
+    // include_children=true prune child subtrees owned by independent roles (zero double-counting
+    // and zero re-absorption spikes during child exit/reap).
     std::vector<pid_t> tracked_roots;
-    tracked_roots.reserve(targets.size());
+    tracked_roots.reserve(targets.size() + extra_excluded_pids.size());
     for (const auto& t : targets) {
         if (t.pid > 0) {
             tracked_roots.push_back(t.pid);
+        }
+    }
+    for (pid_t ex : extra_excluded_pids) {
+        if (ex > 0) {
+            tracked_roots.push_back(ex);
         }
     }
 

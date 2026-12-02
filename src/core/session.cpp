@@ -99,6 +99,10 @@ void LabSession::attach_process(pid_t pid,
                                 bool include_threads) {
     if (pid <= 0) return;
     std::lock_guard<std::mutex> lock(state_mutex_);
+    if (std::find(ever_attached_pids_.begin(), ever_attached_pids_.end(), pid) ==
+        ever_attached_pids_.end()) {
+        ever_attached_pids_.push_back(pid);
+    }
     for (auto& t : targets_) {
         if (t.pid == pid) {
             t.role = role;
@@ -209,6 +213,7 @@ void LabSession::record_storage_checkpoint(const std::string& path, const std::s
 
 void LabSession::push_snapshot_now() {
     std::vector<metrics::TargetProcess> targets_copy;
+    std::vector<pid_t> excluded_copy;
     int32_t run_idx = -1;
     std::string input_id;
     std::string active_phase = "idle";
@@ -216,6 +221,7 @@ void LabSession::push_snapshot_now() {
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         targets_copy = targets_;
+        excluded_copy = ever_attached_pids_;
         run_idx = current_run_idx_;
         input_id = current_input_id_;
         tick_cb = live_tick_cb_;
@@ -227,7 +233,7 @@ void LabSession::push_snapshot_now() {
     }
 
     TaggedRawSnapshot tagged;
-    tagged.raw = metrics::capture_snapshot(device_, targets_copy);
+    tagged.raw = metrics::capture_snapshot(device_, targets_copy, excluded_copy);
     tagged.run_idx = run_idx;
     tagged.input_id = std::move(input_id);
     tagged.active_phase = std::move(active_phase);

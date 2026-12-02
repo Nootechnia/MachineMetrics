@@ -40,7 +40,10 @@ struct RawSnapshot {
 };
 
 /// Captures a synchronized snapshot across all metrics enabled by the DeviceProfile.
+/// `extra_excluded_pids` prevents parent targets from absorbing PIDs that were previously
+/// tracked as independent roles and are still exiting/reaping in the kernel.
 RawSnapshot capture_snapshot(const DeviceProfile& profile,
-                             const std::vector<TargetProcess>& targets = {});
+                             const std::vector<TargetProcess>& targets = {},
+                             const std::vector<pid_t>& extra_excluded_pids = {});
 
 }  // namespace mm::metrics
