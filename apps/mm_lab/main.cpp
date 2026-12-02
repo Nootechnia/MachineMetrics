@@ -24,6 +24,7 @@ void print_usage() {
         << "               [--warmup <n>] [--runs <n>] [--baseline-ms <ms>] [--interval-ms <ms>]\n"
         << "               [--id <name>] [--out <dir>]\n"
         << "  mm-lab compare --a <dirA> --b <dirB> [--label-a <name>] [--label-b <name>] [--out <dir>]\n"
+        << "  mm-lab spec <experiment.json> [--out <dir>]\n"
         << "  mm-lab --version | --help\n";
 }
 
@@ -352,6 +353,55 @@ int cmd_compare(const std::vector<std::string>& args) {
     return 0;
 }
 
+int cmd_spec(const std::vector<std::string>& args) {
+    if (args.empty()) {
+        std::cerr << "Error: spec JSON file path is required.\n";
+        return 2;
+    }
+    const std::string spec_path = args[0];
+    std::string out_override;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--out" && i + 1 < args.size()) out_override = args[++i];
+    }
+
+    const auto res = mm::run_experiment_spec_file(spec_path, out_override);
+    if (!res.parsed_ok) {
+        std::cerr << "Spec error: " << res.error_message << "\n";
+        return 2;
+    }
+
+    std::cout << std::fixed << std::setprecision(2);
+    std::cout << "=== Spec Summary (" << res.report.session.experiment_id << ") ===\n";
+    std::cout << "Duration:       " << res.report.total_duration_ms << " ms\n";
+    std::cout << "Steps OK:       " << (res.all_steps_ok ? "true" : "false") << "\n";
+    std::cout << "Assertions:     " << (res.report.all_assertions_passed ? "PASS" : "FAIL") << "\n";
+    if (!res.error_message.empty()) {
+        std::cout << "Message:        " << res.error_message << "\n";
+    }
+    if (res.report.e2e_latency_ms.count > 0) {
+        std::cout << "E2E (ms):       mean=" << res.report.e2e_latency_ms.mean
+                  << ", p50=" << res.report.e2e_latency_ms.p50
+                  << ", p95=" << res.report.e2e_latency_ms.p95 << "\n";
+    }
+    if (!res.report.roles.empty()) {
+        std::cout << "Roles:\n";
+        for (const auto& [rname, rs] : res.report.roles) {
+            std::cout << "  - " << rname << ": cpu=" << rs.cpu_mean_phys_pct
+                      << "% phys, threads=" << rs.max_threads
+                      << ", pss=" << rs.pss_peak_mb << " MiB (anon=" << rs.pss_anon_peak_mb
+                      << ", file=" << rs.pss_file_peak_mb << ")"
+                      << ", disk_r=" << (static_cast<double>(rs.disk_read_bytes) / 1024.0)
+                      << " KiB, disk_w=" << (static_cast<double>(rs.disk_write_bytes) / 1024.0)
+                      << " KiB\n";
+        }
+    }
+    if (!res.output_dir.empty()) {
+        std::cout << "Exported artifacts: " << res.output_dir << "\n";
+    }
+
+    return (res.all_steps_ok && res.report.all_assertions_passed) ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -379,6 +429,7 @@ int main(int argc, char** argv) {
     if (cmd == "run") return cmd_run(rest);
     if (cmd == "probe") return cmd_probe(rest);
     if (cmd == "compare") return cmd_compare(rest);
+    if (cmd == "spec") return cmd_spec(rest);
 
     std::cerr << "Unknown subcommand: " << cmd << "\n";
     print_usage();

@@ -18,4 +18,5 @@
 #include "machinemetrics/metrics/snapshot.hpp"
 #include "machinemetrics/workload/http_probe.hpp"
 #include "machinemetrics/workload/runner.hpp"
+#include "machinemetrics/workload/spec_runner.hpp"
 #include "machinemetrics/workload/tool_harness.hpp"

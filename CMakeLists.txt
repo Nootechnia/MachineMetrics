@@ -26,6 +26,7 @@ add_library(machinemetrics STATIC
     src/isolation/comparator.cpp
     src/workload/http_probe.cpp
     src/workload/runner.cpp
+    src/workload/spec_runner.cpp
     src/exporters/exporters.cpp
     src/c_api.cpp
 )
@@ -87,6 +88,7 @@ if(MM_BUILD_TESTS)
         tests/test_c_api.cpp
         tests/test_http_probe.cpp
         tests/test_comparator.cpp
+        tests/test_spec_runner.cpp
     )
     target_link_libraries(mm_unit_tests PRIVATE machinemetrics)
     target_compile_options(mm_unit_tests PRIVATE -Wall -Wextra -Wpedantic)
