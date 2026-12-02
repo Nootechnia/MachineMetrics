@@ -14,14 +14,28 @@ RawSnapshot capture_snapshot(const DeviceProfile& profile,
     snap.gpu = sample_gpu(profile);
     snap.power = sample_power_thermal(profile);
 
+    // Collect all explicitly tracked root PIDs so that parent targets with include_children=true
+    // prune child subtrees owned by more-specific tracked targets (disjoint partition, zero double-counting).
+    std::vector<pid_t> tracked_roots;
+    tracked_roots.reserve(targets.size());
+    for (const auto& t : targets) {
+        if (t.pid > 0) {
+            tracked_roots.push_back(t.pid);
+        }
+    }
+
     snap.processes.reserve(targets.size());
     for (const auto& t : targets) {
+        const std::vector<pid_t> pids =
+            t.include_children ? collect_process_tree(t.pid, tracked_roots)
+                               : std::vector<pid_t>{t.pid};
+
         ProcessSnapshotRaw ps;
         ps.role = t.role;
         ps.pid = t.pid;
-        ps.cpu = sample_cpu_process(t.pid, t.include_children, t.include_threads);
-        ps.memory = sample_memory_process(t.pid, profile, t.include_children);
-        ps.disk = sample_disk_process(t.pid, t.include_children);
+        ps.cpu = sample_cpu_process_pids(t.pid, pids, t.include_threads);
+        ps.memory = sample_memory_process_pids(t.pid, pids, profile);
+        ps.disk = sample_disk_process_pids(t.pid, pids);
         snap.processes.push_back(std::move(ps));
     }
 

@@ -132,6 +132,7 @@ AnalysisReport analyze_session(SessionData session,
     struct PhaseAccum {
         double first_ts_ms = -1.0;
         double last_ts_ms = -1.0;
+        double active_duration_ms = 0.0;
         std::size_t sys_n = 0;
         std::size_t proc_n = 0;
         double sys_cpu_sum = 0.0;
@@ -174,7 +175,9 @@ AnalysisReport analyze_session(SessionData session,
             a.energy_gross_j += pt.energy_delta_j;
 
             if (global_prev_sys_ts_ms >= 0.0 && pt.ts_rel_ms > global_prev_sys_ts_ms) {
-                const double dt_s = (pt.ts_rel_ms - global_prev_sys_ts_ms) / 1000.0;
+                const double dt_ms = pt.ts_rel_ms - global_prev_sys_ts_ms;
+                const double dt_s = dt_ms / 1000.0;
+                a.active_duration_ms += dt_ms;
                 const double net_w = std::max(0.0, pw - report.isolation.l0_baseline_power_w);
                 a.energy_net_j += std::min(pt.energy_delta_j, net_w * dt_s);
             }
@@ -274,7 +277,11 @@ AnalysisReport analyze_session(SessionData session,
         PhaseMetricsSummary s;
         s.phase = phase;
         s.sample_count = std::max(a.sys_n, a.proc_n);
-        s.duration_ms = a.first_ts_ms >= 0.0 ? std::max(0.0, a.last_ts_ms - a.first_ts_ms) : 0.0;
+        if (a.sys_n > 0 && a.active_duration_ms > 0.0) {
+            s.duration_ms = a.active_duration_ms;
+        } else {
+            s.duration_ms = a.first_ts_ms >= 0.0 ? std::max(0.0, a.last_ts_ms - a.first_ts_ms) : 0.0;
+        }
         if (a.sys_n > 0) {
             s.cpu_sys_mean_pct = a.sys_cpu_sum / static_cast<double>(a.sys_n);
             s.cpu_sys_peak_pct = a.sys_cpu_peak;

@@ -106,8 +106,15 @@ double clk_tck() noexcept {
 }  // namespace
 
 std::vector<pid_t> collect_process_tree(pid_t root_pid) {
+    return collect_process_tree(root_pid, {});
+}
+
+std::vector<pid_t> collect_process_tree(pid_t root_pid, const std::vector<pid_t>& excluded_roots) {
     std::vector<pid_t> result;
     if (root_pid <= 0) return result;
+
+    std::set<pid_t> excluded(excluded_roots.begin(), excluded_roots.end());
+    excluded.erase(root_pid);  // Never exclude the target's own root PID.
 
     std::set<pid_t> visited;
     std::queue<pid_t> pending;
@@ -131,7 +138,7 @@ std::vector<pid_t> collect_process_tree(pid_t root_pid) {
             if (!children_in.is_open()) continue;
             pid_t child = 0;
             while (children_in >> child) {
-                if (child > 0 && visited.insert(child).second) {
+                if (child > 0 && !excluded.contains(child) && visited.insert(child).second) {
                     pending.push(child);
                 }
             }
@@ -344,13 +351,12 @@ CpuSystemDelta compute_cpu_system_delta(const CpuSystemSample& prev,
     return delta;
 }
 
-CpuProcessSample sample_cpu_process(pid_t pid, bool include_children, bool include_threads) {
+CpuProcessSample sample_cpu_process_pids(pid_t root_pid,
+                                         const std::vector<pid_t>& pids,
+                                         bool include_threads) {
     CpuProcessSample sample;
     sample.timestamp_ns = monotonic_now_ns();
-    sample.root_pid = pid;
-
-    const std::vector<pid_t> pids =
-        include_children ? collect_process_tree(pid) : std::vector<pid_t>{pid};
+    sample.root_pid = root_pid;
 
     std::error_code ec;
     for (pid_t p : pids) {
@@ -388,6 +394,12 @@ CpuProcessSample sample_cpu_process(pid_t pid, bool include_children, bool inclu
     }
 
     return sample;
+}
+
+CpuProcessSample sample_cpu_process(pid_t pid, bool include_children, bool include_threads) {
+    const std::vector<pid_t> pids =
+        include_children ? collect_process_tree(pid) : std::vector<pid_t>{pid};
+    return sample_cpu_process_pids(pid, pids, include_threads);
 }
 
 CpuProcessDelta compute_cpu_process_delta(const CpuProcessSample& prev,

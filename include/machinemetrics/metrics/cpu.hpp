@@ -123,6 +123,11 @@ struct CpuProcessDelta {
 /// Collects descendant PIDs (including root_pid) by traversing /proc/<pid>/task/*/children.
 std::vector<pid_t> collect_process_tree(pid_t root_pid);
 
+/// Collects descendant PIDs starting at root_pid while pruning any descendant subtree whose
+/// root is listed in excluded_roots (root_pid itself is never excluded). Used to partition
+/// multi-process hierarchies into disjoint ownership sets without double-counting.
+std::vector<pid_t> collect_process_tree(pid_t root_pid, const std::vector<pid_t>& excluded_roots);
+
 /// Reads Linux Pressure Stall Information from /proc/pressure/<resource>.
 PsiSample read_psi_resource(const std::string& resource_name);
 
@@ -138,6 +143,11 @@ CpuSystemDelta compute_cpu_system_delta(const CpuSystemSample& prev,
 CpuProcessSample sample_cpu_process(pid_t pid,
                                     bool include_children = true,
                                     bool include_threads = false);
+
+/// Samples CPU counters across an explicit pre-collected PID set.
+CpuProcessSample sample_cpu_process_pids(pid_t root_pid,
+                                         const std::vector<pid_t>& pids,
+                                         bool include_threads = false);
 
 /// Computes normalized process CPU utilization relative to host physical cores and logical threads.
 CpuProcessDelta compute_cpu_process_delta(const CpuProcessSample& prev,

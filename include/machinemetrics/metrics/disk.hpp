@@ -84,6 +84,9 @@ DiskSystemDelta compute_disk_system_delta(const DiskSystemSample& prev,
 /// Samples logical and physical disk I/O counters from /proc/<pid>/io for a process tree.
 DiskProcessSample sample_disk_process(pid_t pid, bool include_children = true);
 
+/// Samples disk I/O counters across an explicit pre-collected PID set.
+DiskProcessSample sample_disk_process_pids(pid_t root_pid, const std::vector<pid_t>& pids);
+
 /// Computes process I/O rates and OS page-cache hit ratio between two samples.
 DiskProcessDelta compute_disk_process_delta(const DiskProcessSample& prev,
                                             const DiskProcessSample& curr);

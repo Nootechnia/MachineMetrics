@@ -55,4 +55,9 @@ MemoryProcessSample sample_memory_process(pid_t pid,
                                           const DeviceProfile& profile,
                                           bool include_children = true);
 
+/// Samples memory across an explicit pre-collected PID set.
+MemoryProcessSample sample_memory_process_pids(pid_t root_pid,
+                                               const std::vector<pid_t>& pids,
+                                               const DeviceProfile& profile);
+
 }  // namespace mm::metrics

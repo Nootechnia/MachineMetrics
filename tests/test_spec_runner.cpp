@@ -98,6 +98,11 @@ MM_TEST(net_energy_never_exceeds_gross_across_alternating_phases) {
     const auto report = mm::analyze_session(std::move(data));
     MM_CHECK(report.isolation.total_energy_net_j <= report.isolation.total_energy_gross_j + 1e-6);
     MM_CHECK(report.phases.at("prefill").energy_net_j <= report.phases.at("prefill").energy_gross_j + 1e-6);
+    // Cumulative active duration across non-contiguous intervals:
+    // baseline: 100ms, prefill: 100ms + 100ms = 200ms (not 1100ms span), decode: 1000ms.
+    MM_CHECK(std::fabs(report.phases.at("baseline").duration_ms - 100.0) < 1e-3);
+    MM_CHECK(std::fabs(report.phases.at("prefill").duration_ms - 200.0) < 1e-3);
+    MM_CHECK(std::fabs(report.phases.at("decode").duration_ms - 1000.0) < 1e-3);
 }
 
 MM_TEST(spec_runner_manages_services_steps_and_exports) {

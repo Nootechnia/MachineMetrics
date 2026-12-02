@@ -134,13 +134,10 @@ DiskSystemDelta compute_disk_system_delta(const DiskSystemSample& prev,
     return delta;
 }
 
-DiskProcessSample sample_disk_process(pid_t pid, bool include_children) {
+DiskProcessSample sample_disk_process_pids(pid_t root_pid, const std::vector<pid_t>& pids) {
     DiskProcessSample sample;
     sample.timestamp_ns = monotonic_now_ns();
-    sample.root_pid = pid;
-
-    const std::vector<pid_t> pids =
-        include_children ? collect_process_tree(pid) : std::vector<pid_t>{pid};
+    sample.root_pid = root_pid;
 
     for (pid_t p : pids) {
         if (parse_proc_io(p, sample)) {
@@ -149,6 +146,12 @@ DiskProcessSample sample_disk_process(pid_t pid, bool include_children) {
         }
     }
     return sample;
+}
+
+DiskProcessSample sample_disk_process(pid_t pid, bool include_children) {
+    const std::vector<pid_t> pids =
+        include_children ? collect_process_tree(pid) : std::vector<pid_t>{pid};
+    return sample_disk_process_pids(pid, pids);
 }
 
 DiskProcessDelta compute_disk_process_delta(const DiskProcessSample& prev,

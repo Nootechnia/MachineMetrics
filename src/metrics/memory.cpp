@@ -119,15 +119,12 @@ MemorySystemSample sample_memory_system(const DeviceProfile& profile) {
     return sample;
 }
 
-MemoryProcessSample sample_memory_process(pid_t pid,
-                                          const DeviceProfile& profile,
-                                          bool include_children) {
+MemoryProcessSample sample_memory_process_pids(pid_t root_pid,
+                                               const std::vector<pid_t>& pids,
+                                               const DeviceProfile& profile) {
     MemoryProcessSample sample;
     sample.timestamp_ns = monotonic_now_ns();
-    sample.root_pid = pid;
-
-    const std::vector<pid_t> pids =
-        include_children ? collect_process_tree(pid) : std::vector<pid_t>{pid};
+    sample.root_pid = root_pid;
 
     for (pid_t p : pids) {
         const bool smaps_ok = parse_smaps_rollup(p, sample);
@@ -148,6 +145,14 @@ MemoryProcessSample sample_memory_process(pid_t pid,
     }
 
     return sample;
+}
+
+MemoryProcessSample sample_memory_process(pid_t pid,
+                                          const DeviceProfile& profile,
+                                          bool include_children) {
+    const std::vector<pid_t> pids =
+        include_children ? collect_process_tree(pid) : std::vector<pid_t>{pid};
+    return sample_memory_process_pids(pid, pids, profile);
 }
 
 }  // namespace mm::metrics

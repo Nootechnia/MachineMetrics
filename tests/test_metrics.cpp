@@ -1,7 +1,10 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <signal.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -109,4 +112,63 @@ MM_TEST(snapshot_and_gpu_power_degrade_cleanly) {
     MM_CHECK(pwr.timestamp_ns > 0);
     MM_CHECK(snap.processes.size() == 1);
     MM_CHECK(snap.processes[0].memory.valid);
+}
+
+MM_TEST(disjoint_process_tree_prevents_parent_child_double_counting) {
+    const auto dev = mm::analyze_device();
+    const pid_t parent_pid = ::getpid();
+
+    const pid_t child_pid = ::fork();
+    MM_CHECK(child_pid >= 0);
+    if (child_pid == 0) {
+        // Child allocates and faults 12 MiB of distinct anonymous memory, then sleeps briefly.
+        std::vector<uint8_t> child_buf(12ULL * 1024ULL * 1024ULL, 0xA5);
+        volatile uint8_t* p = child_buf.data();
+        for (std::size_t i = 0; i < child_buf.size(); i += 4096) {
+            p[i] = static_cast<uint8_t>(i & 0xFF);
+        }
+        ::sleep(10);
+        ::_exit(0);
+    }
+
+    // Wait briefly so the child faults its pages before sampling.
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+    // 1. Direct tree pruning check
+    const auto full_tree = mm::metrics::collect_process_tree(parent_pid);
+    MM_CHECK(std::find(full_tree.begin(), full_tree.end(), child_pid) != full_tree.end());
+
+    const auto pruned_tree = mm::metrics::collect_process_tree(parent_pid, {parent_pid, child_pid});
+    MM_CHECK(std::find(pruned_tree.begin(), pruned_tree.end(), parent_pid) != pruned_tree.end());
+    MM_CHECK(std::find(pruned_tree.begin(), pruned_tree.end(), child_pid) == pruned_tree.end());
+
+    // 2. capture_snapshot with both parent (include_children=true) and child (include_children=true)
+    const auto snap_combined = mm::metrics::capture_snapshot(
+        dev, {{parent_pid, "parent", true, false}});
+    const auto snap_split = mm::metrics::capture_snapshot(
+        dev, {{parent_pid, "parent", true, false}, {child_pid, "child", true, false}});
+
+    ::kill(child_pid, SIGKILL);
+    int status = 0;
+    ::waitpid(child_pid, &status, 0);
+
+    MM_CHECK(snap_combined.processes.size() == 1);
+    MM_CHECK(snap_split.processes.size() == 2);
+
+    // Total process count across disjoint targets must match the single combined tree count.
+    const uint32_t split_proc_count =
+        snap_split.processes[0].memory.process_count + snap_split.processes[1].memory.process_count;
+    MM_CHECK(split_proc_count == snap_combined.processes[0].memory.process_count);
+
+    // Child's 12 MiB must NOT be counted inside parent once child is tracked explicitly.
+    const uint64_t combined_pss = snap_combined.processes[0].memory.pss_kb;
+    const uint64_t split_sum_pss =
+        snap_split.processes[0].memory.pss_kb + snap_split.processes[1].memory.pss_kb;
+    MM_CHECK(snap_split.processes[1].memory.pss_kb >= 10000);
+    MM_CHECK(snap_split.processes[0].memory.pss_kb + 8000 < combined_pss);
+    // Combined PSS and disjoint sum PSS must agree within small live-allocation tolerance (< 10%).
+    const double diff_ratio =
+        std::fabs(static_cast<double>(split_sum_pss) - static_cast<double>(combined_pss)) /
+        static_cast<double>(std::max<uint64_t>(1, combined_pss));
+    MM_CHECK(diff_ratio < 0.10);
 }
