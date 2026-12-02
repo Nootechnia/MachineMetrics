@@ -55,7 +55,35 @@ long long extract_json_int(const std::string& line, const std::string& key, long
     return endptr != (line.c_str() + pos) ? val : fallback;
 }
 
-void dispatch_ndjson_event(LabSession& session, const std::string& line) {
+double extract_json_double(const std::string& line, const std::string& key, double fallback) {
+    const std::string pattern = "\"" + key + "\"";
+    auto pos = line.find(pattern);
+    if (pos == std::string::npos) return fallback;
+    pos = line.find(':', pos + pattern.size());
+    if (pos == std::string::npos) return fallback;
+    ++pos;
+    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+    if (pos >= line.size()) return fallback;
+    char* endptr = nullptr;
+    const double val = std::strtod(line.c_str() + pos, &endptr);
+    return endptr != (line.c_str() + pos) ? val : fallback;
+}
+
+struct ActiveInputTracker {
+    bool active = false;
+    int32_t run_idx = 0;
+    std::string input_id;
+    std::string input_summary;
+    bool is_warmup = false;
+    uint64_t start_ns = 0;
+    uint64_t first_token_ns = 0;
+    uint32_t recorded_io_count = 0;
+};
+
+void dispatch_ndjson_event(LabSession& session,
+                           const std::string& line,
+                           const std::string& default_role,
+                           ActiveInputTracker& tracker) {
     const std::string ev = extract_json_str(line, "ev");
     if (ev.empty()) return;
 
@@ -79,14 +107,74 @@ void dispatch_ndjson_event(LabSession& session, const std::string& line) {
     } else if (ev == "model.load_end") {
         em.mark_model_load_end(detail, role);
     } else if (ev == "input.begin") {
+        tracker.active = true;
+        tracker.run_idx = run_idx;
+        tracker.input_id = input_id;
+        tracker.input_summary = extract_json_str(line, "input_summary");
+        tracker.is_warmup = (extract_json_int(line, "warmup", 0) != 0);
+        tracker.start_ns = monotonic_now_ns();
+        tracker.first_token_ns = 0;
         em.mark_input_begin(run_idx, input_id);
     } else if (ev == "input.end") {
-        em.mark_input_end(run_idx, input_id, true);
+        const uint64_t end_ns = monotonic_now_ns();
+        const std::string status = extract_json_str(line, "status");
+        const bool ok = (status.empty() || status == "ok");
+        em.mark_input_end(run_idx, input_id, ok);
+
+        const std::string output = extract_json_str(line, "output");
+        const double e2e_override = extract_json_double(line, "e2e_ms", -1.0);
+        const double ttft_override = extract_json_double(line, "ttft_ms", -1.0);
+        const double prompt_ms = extract_json_double(line, "engine_prompt_ms", -1.0);
+        const double decode_ms = extract_json_double(line, "engine_decode_ms", -1.0);
+        const long long tokens_in = extract_json_int(line, "tokens_in", 0);
+        const long long tokens_out = extract_json_int(line, "tokens_out", 0);
+
+        if (tracker.active || !output.empty() || prompt_ms >= 0.0 || decode_ms >= 0.0 ||
+            e2e_override >= 0.0) {
+            ToolExecutionRecord rec;
+            rec.tool_name = role.empty() ? default_role : role;
+            rec.run_idx = run_idx;
+            rec.is_warmup = tracker.is_warmup || (extract_json_int(line, "warmup", 0) != 0);
+            rec.input_id = !input_id.empty() ? input_id : tracker.input_id;
+            rec.input_summary = tracker.input_summary;
+            rec.output_text = output;
+            rec.status_ok = ok;
+            rec.start_ns = tracker.start_ns > 0 ? tracker.start_ns : end_ns;
+            rec.first_token_ns = tracker.first_token_ns;
+            rec.end_ns = end_ns;
+            rec.e2e_ms = e2e_override >= 0.0 ? e2e_override : ns_to_ms(end_ns - rec.start_ns);
+            if (ttft_override >= 0.0) {
+                rec.ttft_ms = ttft_override;
+            } else if (tracker.first_token_ns > rec.start_ns && tracker.first_token_ns <= end_ns) {
+                rec.ttft_ms = ns_to_ms(tracker.first_token_ns - rec.start_ns);
+            }
+            if (prompt_ms >= 0.0 || decode_ms >= 0.0) {
+                rec.engine_timings.provided = true;
+                rec.engine_timings.prompt_tokens =
+                    tokens_in > 0 ? static_cast<uint32_t>(tokens_in) : 0U;
+                rec.engine_timings.output_tokens =
+                    tokens_out > 0 ? static_cast<uint32_t>(tokens_out) : 0U;
+                rec.engine_timings.prompt_ms = prompt_ms >= 0.0 ? prompt_ms : 0.0;
+                rec.engine_timings.decode_ms = decode_ms >= 0.0 ? decode_ms : 0.0;
+                const double internal = rec.engine_timings.prompt_ms + rec.engine_timings.decode_ms;
+                rec.engine_overhead_ms = std::max(0.0, rec.e2e_ms - internal);
+                if (rec.engine_timings.output_tokens > 0 && rec.engine_timings.decode_ms > 0.0) {
+                    rec.tpot_ms = rec.engine_timings.decode_ms /
+                                  static_cast<double>(rec.engine_timings.output_tokens);
+                }
+            }
+            session.record_io(std::move(rec));
+            ++tracker.recorded_io_count;
+        }
+        tracker.active = false;
     } else if (ev == "phase.start") {
         em.emit(EventKind::PhaseStart, phase, IsolationLayer::Combined, detail, role, pid);
     } else if (ev == "phase.end") {
         em.emit(EventKind::PhaseEnd, phase, IsolationLayer::Combined, detail, role, pid);
     } else if (ev == "token.first") {
+        if (tracker.active && tracker.first_token_ns == 0) {
+            tracker.first_token_ns = monotonic_now_ns();
+        }
         em.mark_first_token();
     } else if (ev == "disk.checkpoint" && !path.empty()) {
         em.mark_disk_checkpoint(path, detail);
@@ -199,6 +287,7 @@ ExternalCommandResult run_external_command(LabSession& session,
     pfds[2].events = POLLIN;
 
     std::string event_buf;
+    ActiveInputTracker input_tracker;
     char chunk[4096];
 
     while (open_fds > 0) {
@@ -227,7 +316,7 @@ ExternalCommandResult run_external_command(LabSession& session,
                             const std::string line = event_buf.substr(0, nl);
                             event_buf.erase(0, nl + 1);
                             if (!line.empty()) {
-                                dispatch_ndjson_event(session, line);
+                                dispatch_ndjson_event(session, line, spec.role, input_tracker);
                                 ++result.received_events;
                             }
                         }
@@ -249,7 +338,7 @@ ExternalCommandResult run_external_command(LabSession& session,
     }
 
     if (!event_buf.empty()) {
-        dispatch_ndjson_event(session, event_buf);
+        dispatch_ndjson_event(session, event_buf, spec.role, input_tracker);
         ++result.received_events;
     }
 
@@ -266,17 +355,19 @@ ExternalCommandResult run_external_command(LabSession& session,
     session.emitter().mark_engine_exit(child, spec.role);
     session.emitter().mark_input_end(spec.run_idx, spec.input_id, result.exit_code == 0);
 
-    ToolExecutionRecord io;
-    io.tool_name = spec.role;
-    io.run_idx = spec.run_idx;
-    io.input_id = spec.input_id;
-    io.input_summary = spec.argv.front();
-    io.output_text = result.stdout_text;
-    io.status_ok = (result.exit_code == 0);
-    io.start_ns = start_ns;
-    io.end_ns = end_ns;
-    io.e2e_ms = result.duration_ms;
-    session.record_io(std::move(io));
+    if (input_tracker.recorded_io_count == 0) {
+        ToolExecutionRecord io;
+        io.tool_name = spec.role;
+        io.run_idx = spec.run_idx;
+        io.input_id = spec.input_id;
+        io.input_summary = spec.argv.front();
+        io.output_text = result.stdout_text;
+        io.status_ok = (result.exit_code == 0);
+        io.start_ns = start_ns;
+        io.end_ns = end_ns;
+        io.e2e_ms = result.duration_ms;
+        session.record_io(std::move(io));
+    }
 
     return result;
 }
