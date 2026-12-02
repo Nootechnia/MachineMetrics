@@ -121,6 +121,7 @@ if(MM_BUILD_GUI)
 
     add_executable(mm-studio
         apps/mm_studio/code_runner.cpp
+        apps/mm_studio/session_store.cpp
         apps/mm_studio/main.cpp
     )
     target_link_libraries(mm-studio
@@ -149,6 +150,15 @@ if(MM_BUILD_TESTS)
         tests/test_http_probe.cpp
         tests/test_comparator.cpp
         tests/test_spec_runner.cpp
+        tests/test_studio_store.cpp
+        apps/mm_studio/code_runner.cpp
+        apps/mm_studio/session_store.cpp
+    )
+    target_include_directories(mm_unit_tests PRIVATE apps/mm_studio)
+    target_compile_definitions(mm_unit_tests
+        PRIVATE
+            MM_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include"
+            MM_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}"
     )
     target_link_libraries(mm_unit_tests PRIVATE machinemetrics)
     target_compile_options(mm_unit_tests PRIVATE -Wall -Wextra -Wpedantic)

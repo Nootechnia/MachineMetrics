@@ -34,6 +34,51 @@ enum class RunMode {
     CleanLab = 1
 };
 
+enum class StudioScreen {
+    MainMenu = 0,
+    Workspace = 1
+};
+
+enum class ChartPanelId {
+    None = 0,
+    Cpu = 1,
+    Ram = 2,
+    Threads = 3,
+    PowerDisk = 4
+};
+
+struct ChartVisibility {
+    // CPU series
+    bool sys_cpu = true;
+    bool proc_cpu = true;
+    // RAM series
+    bool pss_total = true;
+    bool anon_mem = true;
+    bool file_mem = true;
+    // Per-Thread series
+    bool thread_util = true;
+    bool thread_freq = false;
+    // Power / Thermal / Disk series
+    bool power_w = true;
+    bool temp_c = true;
+    bool disk_read_kbps = false;
+    bool disk_write_kbps = false;
+    // Overlays & axes
+    bool show_events = true;
+    bool auto_fit_x = true;
+    bool auto_fit_y = true;
+};
+
+struct SessionMeta {
+    std::string id;
+    std::string name;
+    std::string created_at;
+    std::string updated_at;
+    CodeLanguage language = CodeLanguage::Python;
+    std::size_t input_count = 0;
+    std::string last_export_dir;
+};
+
 struct InputRow {
     std::string id;
     std::string payload;
@@ -87,6 +132,18 @@ struct StudioConfig {
 };
 
 struct SharedStudioState {
+    StudioScreen screen = StudioScreen::MainMenu;
+    std::string active_session_id;
+    std::string active_session_name;
+    std::string active_session_created_at;
+    std::string last_saved_at;
+    std::string script_path_buf;
+    std::string import_path_buf;
+
+    ChartPanelId expanded_chart = ChartPanelId::None;
+    ChartVisibility chart_vis;
+    bool show_chart_controls = true;
+
     DeviceProfile device;
     StudioConfig config;
     std::vector<InputRow> inputs;
@@ -95,6 +152,7 @@ struct SharedStudioState {
     std::atomic<bool> running{false};
     std::atomic<bool> clean_mode_active{false};
     std::atomic<bool> cancel_requested{false};
+    std::atomic<bool> needs_session_save{false};
 
     std::mutex data_mutex;
     LivePlotSeries live_series;

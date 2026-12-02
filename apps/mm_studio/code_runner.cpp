@@ -505,6 +505,7 @@ void run_studio_experiment(SharedStudioState& state) {
     }
 
     fs::remove_all(work_dir, ec);
+    state.needs_session_save.store(true);
     state.clean_mode_active.store(false);
     state.running.store(false);
 }
@@ -544,6 +545,7 @@ void run_studio_calibration(SharedStudioState& state) {
             "%, Power=" + util::json_double(report.isolation.l0_baseline_power_w, 2) + "W)";
         state.last_report = std::move(report);
     }
+    state.needs_session_save.store(true);
     state.running.store(false);
 }
 
