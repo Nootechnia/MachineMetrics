@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(MM_BUILD_TESTS "Build MachineMetrics unit tests" ON)
 option(MM_BUILD_CLI "Build the mm-lab command-line executable" ON)
 option(MM_BUILD_SHARED "Build the C ABI shared library (libmachinemetrics_c.so)" ON)
+option(MM_BUILD_GUI "Build the mm-studio native C++ GUI (Dear ImGui + ImPlot + GLFW)" OFF)
 
 find_package(Threads REQUIRED)
 
@@ -74,6 +75,65 @@ if(MM_BUILD_CLI)
     )
     target_link_libraries(mm-lab PRIVATE machinemetrics)
     target_compile_options(mm-lab PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(MM_BUILD_GUI)
+    include(FetchContent)
+    find_package(OpenGL REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GLFW3 REQUIRED IMPORTED_TARGET glfw3)
+
+    FetchContent_Declare(
+        imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG        v1.91.5
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_Declare(
+        implot
+        GIT_REPOSITORY https://github.com/epezent/implot.git
+        GIT_TAG        v0.16
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(imgui implot)
+
+    add_library(mm_imgui_implot STATIC
+        ${imgui_SOURCE_DIR}/imgui.cpp
+        ${imgui_SOURCE_DIR}/imgui_draw.cpp
+        ${imgui_SOURCE_DIR}/imgui_tables.cpp
+        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+        ${implot_SOURCE_DIR}/implot.cpp
+        ${implot_SOURCE_DIR}/implot_items.cpp
+    )
+    target_include_directories(mm_imgui_implot
+        PUBLIC
+            ${imgui_SOURCE_DIR}
+            ${imgui_SOURCE_DIR}/backends
+            ${implot_SOURCE_DIR}
+    )
+    target_link_libraries(mm_imgui_implot
+        PUBLIC
+            PkgConfig::GLFW3
+            OpenGL::GL
+    )
+
+    add_executable(mm-studio
+        apps/mm_studio/code_runner.cpp
+        apps/mm_studio/main.cpp
+    )
+    target_link_libraries(mm-studio
+        PRIVATE
+            machinemetrics
+            mm_imgui_implot
+    )
+    target_compile_definitions(mm-studio
+        PRIVATE
+            MM_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/include"
+            MM_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    )
+    target_compile_options(mm-studio PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 if(MM_BUILD_TESTS)
