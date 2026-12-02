@@ -47,6 +47,9 @@ massif.out.*
 *.swo
 *~
 
+# GUI layout state
+imgui.ini
+
 # OS metadata
 .DS_Store
 Thumbs.db
