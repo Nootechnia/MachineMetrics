@@ -17,7 +17,8 @@ Designed to minimize the observer effect, MachineMetrics combines a low-overhead
 - **Event-Driven Laboratory & Unit-Test Workflows:**
   - **Code as Event Points:** Wrap any tool or function with a series of inputs so its execution acts as an event trigger—starting synchronized sampling, marking lifecycle stages (`engine_spawn`, `model_load`, `input_begin`, `prefill`, `decode`, `input_end`), and correlating `code/event + input → output + resource time series`.
   - **Embedded Library & C ABI:** Instrument C++ unit tests or native benchmarks directly with `ToolLab`, `EventScope`, composable metric functions, and resource budget assertions, or call from other languages via the C ABI or NDJSON event pipe.
-  - **External Experiment Runner (`mm-lab`):** Execute reproducible experiment specifications against external binaries, scripts, or inference servers while tracking full process trees and event streams without modifying the target code.
+  - **External Experiment Runner (`mm-lab`):** Execute reproducible experiment specifications (`spec`), HTTP/SSE inference probes (`probe`), command runs (`run`), baseline calibrations (`calibrate`), and differential A/B comparisons (`compare`) without modifying target code.
+  - **Native C++ Studio GUI (`mm-studio`):** Optional lightweight Dear ImGui + ImPlot + GLFW3 desktop laboratory with an embedded Code Lab (Python, Node.js, C++20, Bash), editable Inputs Deck, real-time CPU/per-thread/RAM/disk/power oscilloscopes, Dual Mode (*Live Monitor* vs. *Clean Lab* with paused rendering), output directory selection, 1-click export, and visual A/B comparison.
 - **Publication-Ready Exports:** Generates structured `CSV` and `JSON`/`JSONL` time series, event logs, input/output records, reproducible device/software manifests, summary statistics (`mean`, `std`, `p50`, `p95`, `p99`, 95% CI, `TTFT`, `TPOT`, `J/token`, `tok/s/W`, `EDP`), `Markdown` summaries, and `LaTeX` (`booktabs`) tables.
 
 ## Architecture Overview
@@ -33,7 +34,9 @@ include/machinemetrics/
 ├── exporters/   # CSV, JSON/JSONL, LaTeX, Markdown
 └── c_api.h      # Stable C ABI for foreign language bindings
 src/             # C++20 core implementations
-apps/mm_lab/     # CLI experiment runner (device, run, compare, calibrate, report)
+apps/
+├── mm_lab/      # CLI experiment runner (device, calibrate, run, probe, compare, spec)
+└── mm_studio/   # Optional native C++20 GUI (Dear ImGui + ImPlot + GLFW3)
 tests/           # Unit and self-calibration tests
 ```
 
@@ -60,10 +63,22 @@ MachineMetrics attributes measured consumption across explicit layers:
 
 ## Building
 
+### Headless Library, C ABI & CLI (`mm-lab`)
+
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+```
+
+### With Native C++ Studio GUI (`mm-studio`)
+
+Requires OpenGL and GLFW3 development packages (`glfw3`, `opengl`):
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMM_BUILD_GUI=ON
+cmake --build build
+./build/mm-studio
 ```
 
 ## Contributing
