@@ -175,7 +175,21 @@ void LabSession::record_event(EventRecord record) {
     if (record.input_id.empty()) record.input_id = current_input_id_;
     if (record.phase.empty() && !phase_stack_.empty()) record.phase = phase_stack_.back();
 
-    events_.push_back(std::move(record));
+    LiveEventCallback ev_cb = live_event_cb_;
+    events_.push_back(record);
+    if (ev_cb) {
+        ev_cb(record);
+    }
+}
+
+void LabSession::set_live_tick_callback(LiveTickCallback cb) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    live_tick_cb_ = std::move(cb);
+}
+
+void LabSession::set_live_event_callback(LiveEventCallback cb) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    live_event_cb_ = std::move(cb);
 }
 
 void LabSession::record_io(ToolExecutionRecord record) {
@@ -198,11 +212,13 @@ void LabSession::push_snapshot_now() {
     int32_t run_idx = -1;
     std::string input_id;
     std::string active_phase = "idle";
+    LiveTickCallback tick_cb;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         targets_copy = targets_;
         run_idx = current_run_idx_;
         input_id = current_input_id_;
+        tick_cb = live_tick_cb_;
         if (!phase_stack_.empty()) {
             active_phase = phase_stack_.back();
         } else if (!input_id.empty()) {
@@ -215,6 +231,131 @@ void LabSession::push_snapshot_now() {
     tagged.run_idx = run_idx;
     tagged.input_id = std::move(input_id);
     tagged.active_phase = std::move(active_phase);
+
+    if (tick_cb) {
+        if (has_prev_live_raw_) {
+            const auto& prev = prev_live_raw_;
+            const auto& curr = tagged;
+            const double ts_rel_ms = curr.raw.timestamp_ns >= start_ns_
+                                         ? ns_to_ms(curr.raw.timestamp_ns - start_ns_)
+                                         : 0.0;
+            const auto cpu_sys_delta =
+                metrics::compute_cpu_system_delta(prev.raw.cpu_system, curr.raw.cpu_system, device_);
+            const auto disk_sys_delta =
+                metrics::compute_disk_system_delta(prev.raw.disk_system, curr.raw.disk_system);
+            const auto power_delta =
+                metrics::compute_power_delta(prev.raw.power, curr.raw.power);
+
+            TimeSeriesPoint sys_pt;
+            sys_pt.timestamp_ns = curr.raw.timestamp_ns;
+            sys_pt.ts_rel_ms = ts_rel_ms;
+            sys_pt.run_idx = curr.run_idx;
+            sys_pt.input_id = curr.input_id;
+            sys_pt.active_phase = curr.active_phase;
+            sys_pt.scope = "system";
+            sys_pt.role = "system";
+            sys_pt.cpu_total_pct = cpu_sys_delta.total_pct;
+            sys_pt.cpu_norm_phys_pct = cpu_sys_delta.total_pct;
+            sys_pt.cpu_norm_logic_pct = cpu_sys_delta.total_pct;
+            sys_pt.active_threads = device_.cpu.logical_threads;
+            sys_pt.cpu_avg_mhz = cpu_sys_delta.avg_freq_mhz;
+            sys_pt.psi_cpu_some = cpu_sys_delta.psi_some_avg10;
+            sys_pt.rss_kb = curr.raw.memory_system.used_kb;
+            sys_pt.pss_kb = curr.raw.memory_system.used_kb;
+            sys_pt.swap_kb = curr.raw.memory_system.swap_used_kb;
+            sys_pt.ram_pct_device = curr.raw.memory_system.used_pct;
+            sys_pt.psi_mem_some = curr.raw.memory_system.psi.some_avg10;
+            sys_pt.io_read_kbps = disk_sys_delta.read_kbps;
+            sys_pt.io_write_kbps = disk_sys_delta.write_kbps;
+            sys_pt.disk_util_pct = disk_sys_delta.max_device_util_pct;
+            sys_pt.psi_io_some = disk_sys_delta.psi_some_avg10;
+            if (!curr.raw.gpu.cards.empty()) {
+                const auto& g0 = curr.raw.gpu.cards.front();
+                sys_pt.gpu_busy_pct = g0.busy_pct;
+                sys_pt.vram_used_kb = g0.vram_used_bytes / 1024ULL;
+                sys_pt.gtt_used_kb = g0.gtt_used_bytes / 1024ULL;
+                sys_pt.power_gpu_w = g0.power_watts;
+            }
+            sys_pt.power_rapl_w = power_delta.rapl_available ? power_delta.rapl_power_w : 0.0;
+            sys_pt.energy_delta_j =
+                power_delta.rapl_available ? power_delta.rapl_energy_j : power_delta.hwmon_energy_j;
+            sys_pt.temp_c = power_delta.max_temp_celsius;
+
+            std::vector<CoreTimeSeriesPoint> core_pts;
+            if (config_.record_per_core) {
+                core_pts.reserve(cpu_sys_delta.threads.size());
+                for (const auto& tu : cpu_sys_delta.threads) {
+                    CoreTimeSeriesPoint cp;
+                    cp.ts_rel_ms = ts_rel_ms;
+                    cp.run_idx = curr.run_idx;
+                    cp.input_id = curr.input_id;
+                    cp.active_phase = curr.active_phase;
+                    cp.logical_cpu = tu.logical_cpu;
+                    cp.physical_core = tu.physical_core;
+                    cp.util_pct = tu.total_pct;
+                    cp.user_pct = tu.user_pct;
+                    cp.system_pct = tu.system_pct;
+                    cp.iowait_pct = tu.iowait_pct;
+                    cp.freq_mhz = tu.freq_mhz;
+                    core_pts.push_back(std::move(cp));
+                }
+            }
+
+            std::vector<TimeSeriesPoint> proc_pts;
+            for (const auto& ps : curr.raw.processes) {
+                if (!ps.cpu.valid && !ps.memory.valid) continue;
+                TimeSeriesPoint pt;
+                pt.timestamp_ns = curr.raw.timestamp_ns;
+                pt.ts_rel_ms = ts_rel_ms;
+                pt.run_idx = curr.run_idx;
+                pt.input_id = curr.input_id;
+                pt.active_phase = curr.active_phase;
+                pt.scope = "process";
+                pt.role = ps.role;
+                pt.pid = ps.pid;
+                auto pit = prev_live_proc_by_pid_.find(ps.pid);
+                if (pit != prev_live_proc_by_pid_.end()) {
+                    const auto cd =
+                        metrics::compute_cpu_process_delta(pit->second.cpu, ps.cpu, device_);
+                    pt.cpu_total_pct = cd.cpu_pct_single_thread;
+                    pt.cpu_norm_phys_pct = cd.cpu_pct_physical_cores;
+                    pt.cpu_norm_logic_pct = cd.cpu_pct_logical_threads;
+                    pt.process_count = cd.process_count;
+                    pt.active_threads = cd.thread_count;
+                    pt.oversub_ratio = cd.oversubscription_ratio;
+
+                    const auto dd = metrics::compute_disk_process_delta(pit->second.disk, ps.disk);
+                    pt.io_rchar_kbps = dd.rchar_kbps;
+                    pt.io_wchar_kbps = dd.wchar_kbps;
+                    pt.io_read_kbps = dd.read_kbps;
+                    pt.io_write_kbps = dd.write_kbps;
+                    pt.io_rchar_delta_bytes = dd.rchar_delta_bytes;
+                    pt.io_wchar_delta_bytes = dd.wchar_delta_bytes;
+                    pt.io_read_delta_bytes = dd.read_delta_bytes;
+                    pt.io_write_delta_bytes = dd.write_delta_bytes;
+                }
+                pt.rss_kb = ps.memory.rss_kb;
+                pt.pss_kb = ps.memory.pss_kb;
+                pt.pss_anon_kb = ps.memory.pss_anon_kb;
+                pt.pss_file_kb = ps.memory.pss_file_kb;
+                pt.private_dirty_kb = ps.memory.private_dirty_kb;
+                pt.swap_kb = ps.memory.swap_kb;
+                pt.ram_pct_device = ps.memory.ram_pct_of_device;
+                pt.temp_c = power_delta.max_temp_celsius;
+                proc_pts.push_back(std::move(pt));
+                prev_live_proc_by_pid_[ps.pid] = ps;
+            }
+
+            tick_cb(sys_pt, proc_pts, core_pts);
+        } else {
+            for (const auto& ps : tagged.raw.processes) {
+                prev_live_proc_by_pid_[ps.pid] = ps;
+            }
+        }
+        prev_live_raw_ = tagged;
+        has_prev_live_raw_ = true;
+    }
+
     ring_.try_push(std::move(tagged));
 }
 

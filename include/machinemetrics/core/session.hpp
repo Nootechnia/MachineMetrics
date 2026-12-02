@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -149,6 +151,16 @@ public:
     /// Stops sampling (if still active), converts buffered raw snapshots to time series, and returns SessionData.
     SessionData finalize();
 
+    /// Optional live telemetry callbacks invoked from the sampling thread / event path.
+    /// Unused in headless or Clean Lab mode (zero overhead when unset).
+    using LiveTickCallback = std::function<void(const TimeSeriesPoint& system_point,
+                                                const std::vector<TimeSeriesPoint>& process_points,
+                                                const std::vector<CoreTimeSeriesPoint>& core_points)>;
+    using LiveEventCallback = std::function<void(const EventRecord& event)>;
+
+    void set_live_tick_callback(LiveTickCallback cb);
+    void set_live_event_callback(LiveEventCallback cb);
+
     [[nodiscard]] EventEmitter& emitter() noexcept { return emitter_; }
     [[nodiscard]] const DeviceProfile& device() const noexcept { return device_; }
     [[nodiscard]] uint64_t start_ns() const noexcept { return start_ns_; }
@@ -187,6 +199,13 @@ private:
     std::vector<ToolExecutionRecord> io_records_;
     std::vector<StorageCheckpointRecord> storage_checkpoints_;
     std::vector<TaggedRawSnapshot> drained_snapshots_;
+
+    // Optional live streaming state (only touched when callbacks are registered).
+    LiveTickCallback live_tick_cb_;
+    LiveEventCallback live_event_cb_;
+    bool has_prev_live_raw_ = false;
+    TaggedRawSnapshot prev_live_raw_;
+    std::map<pid_t, metrics::ProcessSnapshotRaw> prev_live_proc_by_pid_;
 };
 
 }  // namespace mm

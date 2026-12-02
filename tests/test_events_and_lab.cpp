@@ -113,3 +113,34 @@ MM_TEST(external_command_runner_receives_ndjson_event_points) {
     }
     MM_CHECK(saw_work_phase);
 }
+
+MM_TEST(lab_session_invokes_live_telemetry_callbacks) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 20;
+    cfg.record_per_core = true;
+    mm::LabSession session("live_cb_test", cfg);
+
+    std::atomic<int> tick_count{0};
+    std::atomic<int> event_count{0};
+    session.set_live_tick_callback(
+        [&](const mm::TimeSeriesPoint& sys,
+            const std::vector<mm::TimeSeriesPoint>& procs,
+            const std::vector<mm::CoreTimeSeriesPoint>& cores) {
+            if (sys.scope == "system" && !procs.empty() && !cores.empty()) {
+                tick_count.fetch_add(1);
+            }
+        });
+    session.set_live_event_callback([&](const mm::EventRecord&) {
+        event_count.fetch_add(1);
+    });
+
+    session.start();
+    {
+        mm::EventScope scope(session.emitter(), "live_phase");
+        std::this_thread::sleep_for(std::chrono::milliseconds(90));
+    }
+    auto data = session.finalize();
+    MM_CHECK(tick_count.load() >= 2);
+    MM_CHECK(event_count.load() >= 2);
+    MM_CHECK(!data.timeseries.empty());
+}
