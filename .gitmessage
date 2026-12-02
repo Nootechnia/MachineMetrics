@@ -1,0 +1,23 @@
+# <type>(<scope>): <short imperative summary, max 72 chars>
+#
+# Types:
+#   feat     - New feature or collector/exporter capability
+#   fix      - Bug fix
+#   perf     - Performance or observer-effect improvement
+#   refactor - Code restructuring without behavior change
+#   test     - Unit tests or benchmark verification
+#   docs     - Documentation updates
+#   build    - Build system, CMake, or dependency changes
+#   ci       - Continuous integration changes
+#   chore    - Maintenance tasks
+#
+# Scopes (examples):
+#   device, metrics, events, core, isolation, workload, exporters, cli, c-api, tests, build, docs
+#
+# Body (optional):
+#   Explain what changed in the code and why. Keep descriptions strictly
+#   focused on the codebase and observable technical behavior.
+#
+# Footer (optional):
+#   BREAKING CHANGE: <description>
+#   Refs: #<issue>

@@ -1,0 +1,52 @@
+# Local workspace files
+.local/
+
+# Build directories
+build/
+cmake-build-*/
+out/
+dist/
+
+# Compiled binaries and libraries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.pdb
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+compile_commands.json
+Testing/
+
+# Profiling and coverage artifacts
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+perf.data*
+callgrind.out.*
+massif.out.*
+
+# Editor and IDE directories
+.vscode/
+.idea/
+.cache/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
