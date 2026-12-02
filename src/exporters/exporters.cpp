@@ -204,6 +204,7 @@ bool export_isolation_report_json(const AnalysisReport& report, const std::strin
     out << "  \"isolation\": {\n";
     out << "    \"l0_baseline_cpu_pct\": " << json_double(iso.l0_baseline_cpu_pct, 3) << ",\n";
     out << "    \"l0_baseline_power_w\": " << json_double(iso.l0_baseline_power_w, 3) << ",\n";
+    out << "    \"l0_baseline_power_std_w\": " << json_double(iso.l0_baseline_power_std_w, 3) << ",\n";
     out << "    \"l0_baseline_ram_used_mb\": " << json_double(iso.l0_baseline_ram_used_mb, 2) << ",\n";
     out << "    \"l2_engine_static_pss_mb\": " << json_double(iso.l2_engine_static_pss_mb, 2) << ",\n";
     out << "    \"l3_model_weights_file_mb\": " << json_double(iso.l3_model_weights_file_mb, 2) << ",\n";
@@ -247,6 +248,28 @@ bool export_isolation_report_json(const AnalysisReport& report, const std::strin
             << "\"energy_gross_j\":" << json_double(ps.energy_gross_j, 4) << ","
             << "\"energy_net_j\":" << json_double(ps.energy_net_j, 4) << ","
             << "\"temp_peak_c\":" << json_double(ps.temp_peak_c, 2)
+            << "}";
+    }
+    out << "\n  },\n";
+    out << "  \"roles\": {\n";
+    bool first_role = true;
+    for (const auto& [rname, rs] : report.roles) {
+        if (!first_role) out << ",\n";
+        first_role = false;
+        out << "    " << json_string(rname) << ": {"
+            << "\"samples\":" << rs.sample_count << ","
+            << "\"cpu_mean_single_pct\":" << json_double(rs.cpu_mean_single_pct, 3) << ","
+            << "\"cpu_mean_phys_pct\":" << json_double(rs.cpu_mean_phys_pct, 3) << ","
+            << "\"max_threads\":" << rs.max_threads << ","
+            << "\"oversub_peak_ratio\":" << json_double(rs.oversub_peak_ratio, 3) << ","
+            << "\"pss_peak_mb\":" << json_double(rs.pss_peak_mb, 2) << ","
+            << "\"rss_peak_mb\":" << json_double(rs.rss_peak_mb, 2) << ","
+            << "\"pss_anon_peak_mb\":" << json_double(rs.pss_anon_peak_mb, 2) << ","
+            << "\"pss_file_peak_mb\":" << json_double(rs.pss_file_peak_mb, 2) << ","
+            << "\"disk_rchar_bytes\":" << rs.disk_rchar_bytes << ","
+            << "\"disk_wchar_bytes\":" << rs.disk_wchar_bytes << ","
+            << "\"disk_read_bytes\":" << rs.disk_read_bytes << ","
+            << "\"disk_write_bytes\":" << rs.disk_write_bytes
             << "}";
     }
     out << "\n  },\n";
@@ -350,6 +373,26 @@ bool export_markdown_report(const AnalysisReport& report, const std::string& fil
             << ps.energy_net_j << " |\n";
     }
     out << "\n";
+
+    if (!report.roles.empty()) {
+        out << "## Per-Role Resource Breakdown\n\n";
+        out << "| Role | CPU (% phys) | Max Threads | Oversub | PSS Peak (MiB) | Anon (MiB) | File (MiB) | Disk R/W (KiB) | Logical R/W (KiB) |\n";
+        out << "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        for (const auto& [rname, rs] : report.roles) {
+            out << "| `" << rname << "` | "
+                << rs.cpu_mean_phys_pct << " | "
+                << rs.max_threads << " | "
+                << rs.oversub_peak_ratio << "x | "
+                << rs.pss_peak_mb << " | "
+                << rs.pss_anon_peak_mb << " | "
+                << rs.pss_file_peak_mb << " | "
+                << (static_cast<double>(rs.disk_read_bytes) / 1024.0) << " / "
+                << (static_cast<double>(rs.disk_write_bytes) / 1024.0) << " | "
+                << (static_cast<double>(rs.disk_rchar_bytes) / 1024.0) << " / "
+                << (static_cast<double>(rs.disk_wchar_bytes) / 1024.0) << " |\n";
+        }
+        out << "\n";
+    }
 
     if (report.e2e_latency_ms.count > 0) {
         out << "## Latency Distribution (ms)\n\n";

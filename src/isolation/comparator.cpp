@@ -215,6 +215,7 @@ ComparisonReport compare_runs(const RunSummaryMetrics& run_a, const RunSummaryMe
     add("Process CPU (mean)", "% phys", run_a.cpu_proc_mean_phys_pct, run_b.cpu_proc_mean_phys_pct);
     add("Disk Physical Read", "KiB", run_a.disk_read_kb, run_b.disk_read_kb);
     add("Disk Physical Write", "KiB", run_a.disk_write_kb, run_b.disk_write_kb);
+    add("Gross Energy", "J", run_a.energy_gross_j, run_b.energy_gross_j);
     add("Net Energy", "J", run_a.energy_net_j, run_b.energy_net_j);
     add("Energy per Token", "J/tok", run_a.j_per_output_token, run_b.j_per_output_token);
     add("EDP", "J*s", run_a.edp_j_s, run_b.edp_j_s);

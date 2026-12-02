@@ -48,9 +48,28 @@ struct PhaseMetricsSummary {
     double temp_peak_c = 0.0;
 };
 
+struct RoleMetricsSummary {
+    std::string role;
+    std::size_t sample_count = 0;
+    double cpu_mean_single_pct = 0.0;
+    double cpu_peak_single_pct = 0.0;
+    double cpu_mean_phys_pct = 0.0;
+    uint32_t max_threads = 0;
+    double oversub_peak_ratio = 0.0;
+    double pss_peak_mb = 0.0;
+    double rss_peak_mb = 0.0;
+    double pss_anon_peak_mb = 0.0;
+    double pss_file_peak_mb = 0.0;
+    uint64_t disk_rchar_bytes = 0;
+    uint64_t disk_wchar_bytes = 0;
+    uint64_t disk_read_bytes = 0;
+    uint64_t disk_write_bytes = 0;
+};
+
 struct IsolationBreakdown {
     double l0_baseline_cpu_pct = 0.0;
     double l0_baseline_power_w = 0.0;
+    double l0_baseline_power_std_w = 0.0;
     double l0_baseline_ram_used_mb = 0.0;
 
     double l2_engine_static_pss_mb = 0.0;
@@ -92,6 +111,7 @@ struct AnalysisReport {
     double total_duration_ms = 0.0;
     IsolationBreakdown isolation;
     std::map<std::string, PhaseMetricsSummary> phases;
+    std::map<std::string, RoleMetricsSummary> roles;
     DistributionStats e2e_latency_ms;
     DistributionStats ttft_latency_ms;
     DistributionStats tpot_latency_ms;

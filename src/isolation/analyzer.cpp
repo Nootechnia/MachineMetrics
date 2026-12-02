@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <numeric>
 
 #include "machinemetrics/core/clock.hpp"
@@ -68,28 +69,66 @@ AnalysisReport analyze_session(SessionData session,
         report.total_duration_ms = ns_to_ms(session.end_ns - session.start_ns);
     }
 
-    // 1. Compute L0 baseline from points tagged "baseline".
+    // 1. Compute L0 baseline from system points tagged "baseline".
     double base_cpu_sum = 0.0;
-    double base_pow_sum = 0.0;
     double base_ram_sum = 0.0;
-    std::size_t base_count = 0;
+    std::vector<double> base_power_samples;
 
     for (const auto& pt : session.timeseries) {
         if (pt.scope == "system" && pt.active_phase == "baseline") {
             base_cpu_sum += pt.cpu_total_pct;
-            base_pow_sum += effective_power_w(pt);
+            base_power_samples.push_back(effective_power_w(pt));
             base_ram_sum += static_cast<double>(pt.rss_kb) / 1024.0;
-            ++base_count;
         }
     }
 
-    if (base_count > 0) {
-        report.isolation.l0_baseline_cpu_pct = base_cpu_sum / static_cast<double>(base_count);
-        report.isolation.l0_baseline_power_w = base_pow_sum / static_cast<double>(base_count);
-        report.isolation.l0_baseline_ram_used_mb = base_ram_sum / static_cast<double>(base_count);
+    if (!base_power_samples.empty()) {
+        const auto n = static_cast<double>(base_power_samples.size());
+        const auto p_stats = compute_distribution(base_power_samples);
+        report.isolation.l0_baseline_cpu_pct = base_cpu_sum / n;
+        report.isolation.l0_baseline_power_w = p_stats.mean;
+        report.isolation.l0_baseline_power_std_w = p_stats.stddev;
+        report.isolation.l0_baseline_ram_used_mb = base_ram_sum / n;
     }
 
-    // 2. Aggregate per-phase metrics across system & process scopes.
+    // 2. Group simultaneous process points by (timestamp_ns, phase) so multi-process workloads
+    //    accurately sum concurrent RAM (PSS/RSS/Anon/File), CPU, and active threads at each tick.
+    struct TickProcessSum {
+        std::string phase;
+        double ts_rel_ms = 0.0;
+        double cpu_single_pct = 0.0;
+        double cpu_phys_pct = 0.0;
+        double oversub_ratio = 0.0;
+        double pss_mb = 0.0;
+        double rss_mb = 0.0;
+        double pss_anon_mb = 0.0;
+        double pss_file_mb = 0.0;
+        uint64_t disk_rchar = 0;
+        uint64_t disk_wchar = 0;
+        uint64_t disk_read = 0;
+        uint64_t disk_write = 0;
+        double temp_c = 0.0;
+    };
+    std::map<uint64_t, TickProcessSum> tick_proc_sums;
+
+    struct RoleAccum {
+        std::size_t n = 0;
+        double cpu_single_sum = 0.0;
+        double cpu_single_peak = 0.0;
+        double cpu_phys_sum = 0.0;
+        uint32_t max_threads = 0;
+        double oversub_peak = 0.0;
+        double pss_peak_mb = 0.0;
+        double rss_peak_mb = 0.0;
+        double pss_anon_peak_mb = 0.0;
+        double pss_file_peak_mb = 0.0;
+        uint64_t disk_rchar = 0;
+        uint64_t disk_wchar = 0;
+        uint64_t disk_read = 0;
+        uint64_t disk_write = 0;
+    };
+    std::map<std::string, RoleAccum> role_accums;
+
     struct PhaseAccum {
         double first_ts_ms = -1.0;
         double last_ts_ms = -1.0;
@@ -116,12 +155,7 @@ AnalysisReport analyze_session(SessionData session,
         double temp_peak = 0.0;
         double prev_sys_ts_ms = -1.0;
     };
-
     std::map<std::string, PhaseAccum> accums;
-    double global_pss_peak_mb = 0.0;
-    double global_cpu_phys_peak = 0.0;
-    double global_oversub_peak = 0.0;
-    uint64_t global_disk_write_bytes = 0;
 
     for (const auto& pt : session.timeseries) {
         const std::string phase = pt.active_phase.empty() ? "untagged" : pt.active_phase;
@@ -146,32 +180,94 @@ AnalysisReport analyze_session(SessionData session,
             }
             a.prev_sys_ts_ms = pt.ts_rel_ms;
         } else if (pt.scope == "process") {
-            ++a.proc_n;
-            a.proc_cpu_single_sum += pt.cpu_total_pct;
-            a.proc_cpu_single_peak = std::max(a.proc_cpu_single_peak, pt.cpu_total_pct);
-            a.proc_cpu_phys_sum += pt.cpu_norm_phys_pct;
-            a.oversub_peak = std::max(a.oversub_peak, pt.oversub_ratio);
-
             const double pss_mb = static_cast<double>(pt.pss_kb) / 1024.0;
             const double rss_mb = static_cast<double>(pt.rss_kb) / 1024.0;
             const double anon_mb = static_cast<double>(pt.pss_anon_kb) / 1024.0;
             const double file_mb = static_cast<double>(pt.pss_file_kb) / 1024.0;
 
-            a.pss_peak_mb = std::max(a.pss_peak_mb, pss_mb);
-            a.rss_peak_mb = std::max(a.rss_peak_mb, rss_mb);
-            a.pss_anon_peak_mb = std::max(a.pss_anon_peak_mb, anon_mb);
-            a.pss_file_peak_mb = std::max(a.pss_file_peak_mb, file_mb);
+            auto& t = tick_proc_sums[pt.timestamp_ns];
+            t.phase = phase;
+            t.ts_rel_ms = pt.ts_rel_ms;
+            t.cpu_single_pct += pt.cpu_total_pct;
+            t.cpu_phys_pct += pt.cpu_norm_phys_pct;
+            t.oversub_ratio += pt.oversub_ratio;
+            t.pss_mb += pss_mb;
+            t.rss_mb += rss_mb;
+            t.pss_anon_mb += anon_mb;
+            t.pss_file_mb += file_mb;
+            t.disk_rchar += pt.io_rchar_delta_bytes;
+            t.disk_wchar += pt.io_wchar_delta_bytes;
+            t.disk_read += pt.io_read_delta_bytes;
+            t.disk_write += pt.io_write_delta_bytes;
+            t.temp_c = std::max(t.temp_c, pt.temp_c);
 
-            a.disk_rchar += pt.io_rchar_delta_bytes;
-            a.disk_wchar += pt.io_wchar_delta_bytes;
-            a.disk_read += pt.io_read_delta_bytes;
-            a.disk_write += pt.io_write_delta_bytes;
-
-            global_pss_peak_mb = std::max(global_pss_peak_mb, pss_mb);
-            global_cpu_phys_peak = std::max(global_cpu_phys_peak, pt.cpu_norm_phys_pct);
-            global_oversub_peak = std::max(global_oversub_peak, pt.oversub_ratio);
-            global_disk_write_bytes += pt.io_write_delta_bytes;
+            const std::string role_key = pt.role.empty() ? ("pid_" + std::to_string(pt.pid)) : pt.role;
+            auto& ra = role_accums[role_key];
+            ++ra.n;
+            ra.cpu_single_sum += pt.cpu_total_pct;
+            ra.cpu_single_peak = std::max(ra.cpu_single_peak, pt.cpu_total_pct);
+            ra.cpu_phys_sum += pt.cpu_norm_phys_pct;
+            ra.max_threads = std::max(ra.max_threads, pt.active_threads);
+            ra.oversub_peak = std::max(ra.oversub_peak, pt.oversub_ratio);
+            ra.pss_peak_mb = std::max(ra.pss_peak_mb, pss_mb);
+            ra.rss_peak_mb = std::max(ra.rss_peak_mb, rss_mb);
+            ra.pss_anon_peak_mb = std::max(ra.pss_anon_peak_mb, anon_mb);
+            ra.pss_file_peak_mb = std::max(ra.pss_file_peak_mb, file_mb);
+            ra.disk_rchar += pt.io_rchar_delta_bytes;
+            ra.disk_wchar += pt.io_wchar_delta_bytes;
+            ra.disk_read += pt.io_read_delta_bytes;
+            ra.disk_write += pt.io_write_delta_bytes;
         }
+    }
+
+    double global_pss_peak_mb = 0.0;
+    double global_cpu_phys_peak = 0.0;
+    double global_oversub_peak = 0.0;
+    uint64_t global_disk_write_bytes = 0;
+
+    for (const auto& [ts_ns, t] : tick_proc_sums) {
+        (void)ts_ns;
+        auto& a = accums[t.phase];
+        ++a.proc_n;
+        a.proc_cpu_single_sum += t.cpu_single_pct;
+        a.proc_cpu_single_peak = std::max(a.proc_cpu_single_peak, t.cpu_single_pct);
+        a.proc_cpu_phys_sum += t.cpu_phys_pct;
+        a.oversub_peak = std::max(a.oversub_peak, t.oversub_ratio);
+        a.pss_peak_mb = std::max(a.pss_peak_mb, t.pss_mb);
+        a.rss_peak_mb = std::max(a.rss_peak_mb, t.rss_mb);
+        a.pss_anon_peak_mb = std::max(a.pss_anon_peak_mb, t.pss_anon_mb);
+        a.pss_file_peak_mb = std::max(a.pss_file_peak_mb, t.pss_file_mb);
+        a.disk_rchar += t.disk_rchar;
+        a.disk_wchar += t.disk_wchar;
+        a.disk_read += t.disk_read;
+        a.disk_write += t.disk_write;
+
+        global_pss_peak_mb = std::max(global_pss_peak_mb, t.pss_mb);
+        global_cpu_phys_peak = std::max(global_cpu_phys_peak, t.cpu_phys_pct);
+        global_oversub_peak = std::max(global_oversub_peak, t.oversub_ratio);
+        global_disk_write_bytes += t.disk_write;
+    }
+
+    for (const auto& [role_name, ra] : role_accums) {
+        RoleMetricsSummary rs;
+        rs.role = role_name;
+        rs.sample_count = ra.n;
+        if (ra.n > 0) {
+            rs.cpu_mean_single_pct = ra.cpu_single_sum / static_cast<double>(ra.n);
+            rs.cpu_mean_phys_pct = ra.cpu_phys_sum / static_cast<double>(ra.n);
+        }
+        rs.cpu_peak_single_pct = ra.cpu_single_peak;
+        rs.max_threads = ra.max_threads;
+        rs.oversub_peak_ratio = ra.oversub_peak;
+        rs.pss_peak_mb = ra.pss_peak_mb;
+        rs.rss_peak_mb = ra.rss_peak_mb;
+        rs.pss_anon_peak_mb = ra.pss_anon_peak_mb;
+        rs.pss_file_peak_mb = ra.pss_file_peak_mb;
+        rs.disk_rchar_bytes = ra.disk_rchar;
+        rs.disk_wchar_bytes = ra.disk_wchar;
+        rs.disk_read_bytes = ra.disk_read;
+        rs.disk_write_bytes = ra.disk_write;
+        report.roles.emplace(role_name, std::move(rs));
     }
 
     for (const auto& [phase, a] : accums) {
