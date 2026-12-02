@@ -1,6 +1,8 @@
 #include <cstdlib>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,12 @@ void print_usage() {
         << "  mm-lab calibrate [--duration-ms <ms>] [--interval-ms <ms>] [--out <dir>]\n"
         << "  mm-lab run --id <name> [--interval-ms <ms>] [--baseline-ms <ms>] [--runs <n>]\n"
         << "             [--out <dir>] -- <command> [args...]\n"
+        << "  mm-lab probe --port <p> [--host 127.0.0.1] [--pid <pid>] [--prompt <text>]\n"
+        << "               [--system <text>] [--max-tokens <n>] [--temperature <t>]\n"
+        << "               [--grammar-file <path>] [--batch] [--embeddings]\n"
+        << "               [--warmup <n>] [--runs <n>] [--baseline-ms <ms>] [--interval-ms <ms>]\n"
+        << "               [--id <name>] [--out <dir>]\n"
+        << "  mm-lab compare --a <dirA> --b <dirB> [--label-a <name>] [--label-b <name>] [--out <dir>]\n"
         << "  mm-lab --version | --help\n";
 }
 
@@ -172,6 +180,178 @@ int cmd_run(const std::vector<std::string>& args) {
     return last_exit == 0 ? 0 : 1;
 }
 
+int cmd_probe(const std::vector<std::string>& args) {
+    std::string exp_id = "http_probe";
+    std::string host = "127.0.0.1";
+    uint16_t port = 0;
+    pid_t target_pid = 0;
+    std::string system_prompt;
+    std::string prompt = "Explain what resource profiling measures in one short sentence.";
+    std::string grammar;
+    uint32_t max_tokens = 64;
+    double temperature = 0.1;
+    bool stream = true;
+    bool embeddings_mode = false;
+    uint32_t warmup = 1;
+    uint32_t runs = 3;
+    uint32_t baseline_ms = 500;
+    uint32_t interval_ms = 25;
+    std::string out_dir;
+
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--host" && i + 1 < args.size()) host = args[++i];
+        else if (args[i] == "--port" && i + 1 < args.size()) port = static_cast<uint16_t>(std::stoul(args[++i]));
+        else if (args[i] == "--pid" && i + 1 < args.size()) target_pid = static_cast<pid_t>(std::stol(args[++i]));
+        else if (args[i] == "--prompt" && i + 1 < args.size()) prompt = args[++i];
+        else if (args[i] == "--system" && i + 1 < args.size()) system_prompt = args[++i];
+        else if (args[i] == "--max-tokens" && i + 1 < args.size()) max_tokens = static_cast<uint32_t>(std::stoul(args[++i]));
+        else if (args[i] == "--temperature" && i + 1 < args.size()) temperature = std::stod(args[++i]);
+        else if (args[i] == "--batch") stream = false;
+        else if (args[i] == "--embeddings") embeddings_mode = true;
+        else if (args[i] == "--warmup" && i + 1 < args.size()) warmup = static_cast<uint32_t>(std::stoul(args[++i]));
+        else if (args[i] == "--runs" && i + 1 < args.size()) runs = static_cast<uint32_t>(std::stoul(args[++i]));
+        else if (args[i] == "--baseline-ms" && i + 1 < args.size()) baseline_ms = static_cast<uint32_t>(std::stoul(args[++i]));
+        else if (args[i] == "--interval-ms" && i + 1 < args.size()) interval_ms = static_cast<uint32_t>(std::stoul(args[++i]));
+        else if (args[i] == "--id" && i + 1 < args.size()) exp_id = args[++i];
+        else if (args[i] == "--out" && i + 1 < args.size()) out_dir = args[++i];
+        else if (args[i] == "--grammar-file" && i + 1 < args.size()) {
+            std::ifstream gin(args[++i]);
+            if (gin.is_open()) {
+                std::ostringstream ss;
+                ss << gin.rdbuf();
+                grammar = ss.str();
+            }
+        }
+    }
+
+    if (port == 0) {
+        std::cerr << "Error: --port is required for probe.\n";
+        return 2;
+    }
+
+    const auto device = mm::analyze_device();
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = interval_ms;
+    cfg.attach_self = false;
+
+    mm::LabSession session(exp_id, device, cfg);
+    if (target_pid > 0) {
+        session.attach_process(target_pid, "inference_server", true, false);
+    }
+    session.start();
+    if (baseline_ms > 0) {
+        session.calibrate_baseline(baseline_ms);
+    }
+
+    bool all_ok = true;
+    for (uint32_t i = 0; i < warmup + runs; ++i) {
+        const bool is_warmup = i < warmup;
+        const int32_t logical_run = is_warmup ? -static_cast<int32_t>(warmup - i)
+                                              : static_cast<int32_t>(i - warmup);
+        mm::HttpProbeResult res;
+        if (embeddings_mode) {
+            mm::EmbeddingProbeRequest ereq;
+            ereq.host = host;
+            ereq.port = port;
+            ereq.input_text = prompt;
+            ereq.run_idx = logical_run;
+            ereq.is_warmup = is_warmup;
+            ereq.input_id = "embed_" + std::to_string(i);
+            res = mm::probe_embeddings(session, ereq);
+        } else {
+            mm::ChatProbeRequest creq;
+            creq.host = host;
+            creq.port = port;
+            creq.system_prompt = system_prompt;
+            creq.user_prompt = prompt;
+            creq.max_tokens = max_tokens;
+            creq.temperature = temperature;
+            creq.stream = stream;
+            creq.grammar = grammar;
+            creq.run_idx = logical_run;
+            creq.is_warmup = is_warmup;
+            creq.input_id = "prompt_" + std::to_string(i);
+            res = mm::probe_chat_completion(session, creq);
+        }
+
+        if (!res.ok) all_ok = false;
+        std::cout << "[" << (is_warmup ? "warmup" : "run") << " " << logical_run
+                  << "] ok=" << (res.ok ? "true" : "false")
+                  << " e2e=" << std::fixed << std::setprecision(2) << res.e2e_ms << " ms"
+                  << " ttft=" << res.ttft_ms << " ms"
+                  << " tpot=" << res.tpot_ms << " ms/tok"
+                  << " overhead=" << res.engine_overhead_ms << " ms"
+                  << " tokens_out=" << res.timings.output_tokens << "\n";
+    }
+
+    auto data = session.finalize();
+    auto report = mm::analyze_session(std::move(data));
+
+    std::cout << std::fixed << std::setprecision(2);
+    std::cout << "=== Probe Summary (" << exp_id << ") ===\n";
+    std::cout << "E2E (ms):       mean=" << report.e2e_latency_ms.mean
+              << ", p50=" << report.e2e_latency_ms.p50
+              << ", p95=" << report.e2e_latency_ms.p95 << "\n";
+    std::cout << "TTFT (ms):      mean=" << report.ttft_latency_ms.mean << "\n";
+    std::cout << "TPOT (ms/tok):  mean=" << report.tpot_latency_ms.mean << "\n";
+    std::cout << "L4 Overhead:    mean=" << report.isolation.l4_engine_overhead_mean_ms << " ms\n";
+    std::cout << "Throughput:     " << report.isolation.tokens_per_sec << " tok/s\n";
+    std::cout << "Net Energy:     " << report.isolation.total_energy_net_j << " J ("
+              << report.isolation.j_per_output_token << " J/tok)\n";
+
+    if (!out_dir.empty()) {
+        if (!mm::exporters::export_all(report, out_dir)) {
+            std::cerr << "Failed to export probe artifacts to " << out_dir << "\n";
+            return 1;
+        }
+        std::cout << "Exported artifacts: " << out_dir << "\n";
+    }
+    return all_ok ? 0 : 1;
+}
+
+int cmd_compare(const std::vector<std::string>& args) {
+    std::string dir_a;
+    std::string dir_b;
+    std::string label_a;
+    std::string label_b;
+    std::string out_dir;
+
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--a" && i + 1 < args.size()) dir_a = args[++i];
+        else if (args[i] == "--b" && i + 1 < args.size()) dir_b = args[++i];
+        else if (args[i] == "--label-a" && i + 1 < args.size()) label_a = args[++i];
+        else if (args[i] == "--label-b" && i + 1 < args.size()) label_b = args[++i];
+        else if (args[i] == "--out" && i + 1 < args.size()) out_dir = args[++i];
+    }
+
+    if (dir_a.empty() || dir_b.empty()) {
+        std::cerr << "Error: --a and --b run directories are required for compare.\n";
+        return 2;
+    }
+
+    mm::RunSummaryMetrics ma, mb;
+    if (!mm::load_run_summary(dir_a, label_a, ma)) {
+        std::cerr << "Error: failed to read isolation_report.json from " << dir_a << "\n";
+        return 1;
+    }
+    if (!mm::load_run_summary(dir_b, label_b, mb)) {
+        std::cerr << "Error: failed to read isolation_report.json from " << dir_b << "\n";
+        return 1;
+    }
+
+    const auto report = mm::compare_runs(ma, mb);
+    std::cout << mm::format_comparison_text(report);
+
+    if (!out_dir.empty()) {
+        if (!mm::export_comparison(report, out_dir)) {
+            std::cerr << "Error: failed to export comparison to " << out_dir << "\n";
+            return 1;
+        }
+        std::cout << "Exported comparison: " << out_dir << "\n";
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -197,6 +377,8 @@ int main(int argc, char** argv) {
     if (cmd == "device") return cmd_device(rest);
     if (cmd == "calibrate") return cmd_calibrate(rest);
     if (cmd == "run") return cmd_run(rest);
+    if (cmd == "probe") return cmd_probe(rest);
+    if (cmd == "compare") return cmd_compare(rest);
 
     std::cerr << "Unknown subcommand: " << cmd << "\n";
     print_usage();
