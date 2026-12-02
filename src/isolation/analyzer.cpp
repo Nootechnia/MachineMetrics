@@ -153,9 +153,9 @@ AnalysisReport analyze_session(SessionData session,
         double energy_gross_j = 0.0;
         double energy_net_j = 0.0;
         double temp_peak = 0.0;
-        double prev_sys_ts_ms = -1.0;
     };
     std::map<std::string, PhaseAccum> accums;
+    double global_prev_sys_ts_ms = -1.0;
 
     for (const auto& pt : session.timeseries) {
         const std::string phase = pt.active_phase.empty() ? "untagged" : pt.active_phase;
@@ -173,12 +173,12 @@ AnalysisReport analyze_session(SessionData session,
             a.power_peak = std::max(a.power_peak, pw);
             a.energy_gross_j += pt.energy_delta_j;
 
-            if (a.prev_sys_ts_ms >= 0.0 && pt.ts_rel_ms > a.prev_sys_ts_ms) {
-                const double dt_s = (pt.ts_rel_ms - a.prev_sys_ts_ms) / 1000.0;
+            if (global_prev_sys_ts_ms >= 0.0 && pt.ts_rel_ms > global_prev_sys_ts_ms) {
+                const double dt_s = (pt.ts_rel_ms - global_prev_sys_ts_ms) / 1000.0;
                 const double net_w = std::max(0.0, pw - report.isolation.l0_baseline_power_w);
-                a.energy_net_j += net_w * dt_s;
+                a.energy_net_j += std::min(pt.energy_delta_j, net_w * dt_s);
             }
-            a.prev_sys_ts_ms = pt.ts_rel_ms;
+            global_prev_sys_ts_ms = pt.ts_rel_ms;
         } else if (pt.scope == "process") {
             const double pss_mb = static_cast<double>(pt.pss_kb) / 1024.0;
             const double rss_mb = static_cast<double>(pt.rss_kb) / 1024.0;

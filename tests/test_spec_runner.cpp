@@ -72,6 +72,34 @@ MM_TEST(multi_process_analyzer_sums_simultaneous_roles) {
     MM_CHECK(std::abs(report.phases.at("serve").oversub_peak_ratio - 1.25) < 1e-3);
 }
 
+MM_TEST(net_energy_never_exceeds_gross_across_alternating_phases) {
+    mm::SessionData data;
+    data.experiment_id = "alt_phases_energy";
+    data.start_ns = 0;
+    data.end_ns = 5'000'000'000ULL;
+
+    auto add_sys = [&](double ts_ms, const std::string& phase, double power_w, double energy_j) {
+        mm::TimeSeriesPoint pt;
+        pt.timestamp_ns = static_cast<uint64_t>(ts_ms * 1'000'000.0);
+        pt.ts_rel_ms = ts_ms;
+        pt.active_phase = phase;
+        pt.scope = "system";
+        pt.power_gpu_w = power_w;
+        pt.energy_delta_j = energy_j;
+        data.timeseries.push_back(pt);
+    };
+
+    add_sys(100.0, "baseline", 10.0, 1.0);
+    add_sys(200.0, "baseline", 10.0, 1.0);
+    add_sys(300.0, "prefill", 30.0, 3.0);
+    add_sys(1300.0, "decode", 25.0, 25.0);
+    add_sys(1400.0, "prefill", 30.0, 3.0);  // Non-contiguous second prefill after 1000ms decode
+
+    const auto report = mm::analyze_session(std::move(data));
+    MM_CHECK(report.isolation.total_energy_net_j <= report.isolation.total_energy_gross_j + 1e-6);
+    MM_CHECK(report.phases.at("prefill").energy_net_j <= report.phases.at("prefill").energy_gross_j + 1e-6);
+}
+
 MM_TEST(spec_runner_manages_services_steps_and_exports) {
     const std::string out_dir = "/tmp/mm_spec_unit_" + std::to_string(::getpid());
     const std::string json = R"({
