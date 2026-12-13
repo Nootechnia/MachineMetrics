@@ -18,7 +18,7 @@ Designed to minimize the observer effect, MachineMetrics combines a low-overhead
   - **Code as Event Points:** Wrap any tool or function with a series of inputs so its execution acts as an event trigger—starting synchronized sampling, marking lifecycle stages (`engine_spawn`, `model_load`, `input_begin`, `prefill`, `decode`, `input_end`), and correlating `code/event + input → output + resource time series`.
   - **Embedded Library & C ABI:** Instrument C++ unit tests or native benchmarks directly with `ToolLab`, `EventScope`, composable metric functions, and resource budget assertions, or call from other languages via the C ABI or NDJSON event pipe.
   - **External Experiment Runner (`mm-lab`):** Execute reproducible experiment specifications (`spec`), HTTP/SSE inference probes (`probe`), command runs (`run`), baseline calibrations (`calibrate`), and differential A/B comparisons (`compare`) without modifying target code.
-  - **Native C++ Studio GUI (`mm-studio`):** Optional lightweight Dear ImGui + ImPlot + GLFW3 desktop laboratory with an embedded Code Lab (Python, Node.js, C++20, Bash), editable Inputs Deck, real-time CPU/per-thread/RAM/disk/power oscilloscopes, Dual Mode (*Live Monitor* vs. *Clean Lab* with paused rendering), output directory selection, 1-click export, and visual A/B comparison.
+  - **Native C++ Studio GUI (`mm-studio`):** Optional lightweight Dear ImGui + ImPlot + GLFW3 desktop laboratory with an embedded Code Lab (Python, Node.js, C++20, Bash), editable Inputs list, real-time CPU/per-thread/RAM/disk/power oscilloscopes, Dual Mode (*Live Monitor* vs. *Clean Lab* with paused rendering), output directory selection, 1-click export, and visual A/B comparison.
 - **Publication-Ready Exports:** Generates structured `CSV` and `JSON`/`JSONL` time series, event logs, input/output records, reproducible device/software manifests, summary statistics (`mean`, `std`, `p50`, `p95`, `p99`, 95% CI, `TTFT`, `TPOT`, `J/token`, `tok/s/W`, `EDP`), `Markdown` summaries, and `LaTeX` (`booktabs`) tables.
 
 ## Architecture Overview
@@ -80,6 +80,8 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMM_BUILD_GUI=ON
 cmake --build build
 ./build/mm-studio
 ```
+
+The Studio uses a system sans-serif font for the interface and a monospace font for code, console, and device output (Inter, Noto, DejaVu, or Liberation, whichever is installed), falling back to the built-in Dear ImGui font. Set `MM_STUDIO_FONT` or `MM_STUDIO_MONO_FONT` to a `.ttf`/`.otf` path to override either one.
 
 ## Contributing
 

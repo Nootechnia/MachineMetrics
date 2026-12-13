@@ -100,7 +100,21 @@ void populate_series_from_session(SharedStudioState& state, const SessionData& d
     }
 
     if (!data.core_timeseries.empty()) {
-        const double last_ts = data.core_timeseries.back().ts_rel_ms;
+        // The session's closing snapshot is taken a fraction of a millisecond after the
+        // previous sample, so its per-core deltas read as 0%. Use the most recent sample
+        // that covers a real sampling interval instead.
+        std::vector<double> sample_ts;
+        for (const auto& cp : data.core_timeseries) {
+            if (sample_ts.empty() || cp.ts_rel_ms != sample_ts.back()) sample_ts.push_back(cp.ts_rel_ms);
+        }
+        double last_ts = sample_ts.back();
+        constexpr double kMinIntervalMs = 1.0;
+        for (std::size_t k = sample_ts.size(); k-- > 1;) {
+            if (sample_ts[k] - sample_ts[k - 1] >= kMinIntervalMs) {
+                last_ts = sample_ts[k];
+                break;
+            }
+        }
         for (const auto& cp : data.core_timeseries) {
             if (cp.ts_rel_ms == last_ts) {
                 s.latest_core_util_pct.push_back(cp.util_pct);
