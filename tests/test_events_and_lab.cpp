@@ -1,6 +1,8 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -143,4 +145,55 @@ MM_TEST(lab_session_invokes_live_telemetry_callbacks) {
     MM_CHECK(tick_count.load() >= 2);
     MM_CHECK(event_count.load() >= 2);
     MM_CHECK(!data.timeseries.empty());
+}
+
+MM_TEST(split_child_programs_attaches_descendants_running_other_programs_as_roles) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 20;
+    cfg.attach_self = false;
+    cfg.split_child_programs = true;
+
+    mm::LabSession session("split_children_test", cfg);
+    session.start();
+
+    mm::ExternalCommandSpec spec;
+    spec.role = "launcher";
+    spec.input_id = "split_0";
+    spec.argv = {"/bin/sh", "-c", "sleep 0.4; true"};
+    const auto res = mm::run_external_command(session, spec);
+    const auto data = session.finalize();
+    MM_CHECK(res.exit_code == 0);
+
+    bool saw_launcher = false;
+    bool saw_child_role = false;
+    for (const auto& pt : data.timeseries) {
+        if (pt.scope != "process") continue;
+        if (pt.role == "launcher") saw_launcher = true;
+        if (pt.role.rfind("sleep:", 0) == 0) saw_child_role = true;
+    }
+    MM_CHECK(saw_launcher);
+    MM_CHECK(saw_child_role);
+}
+
+MM_TEST(timeseries_csv_exports_fault_and_shmem_columns) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 20;
+    mm::LabSession session("fault_columns_test", cfg);
+    session.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    auto report = mm::analyze_session(session.finalize());
+
+    const std::string out_dir = "/tmp/mm_unit_fault_cols_" + std::to_string(::getpid());
+    MM_CHECK(mm::exporters::export_all(report, out_dir));
+    std::ifstream csv(out_dir + "/timeseries.csv");
+    std::string header;
+    std::getline(csv, header);
+    MM_CHECK(header.find("major_faults_delta") != std::string::npos);
+    MM_CHECK(header.find("minor_faults_delta") != std::string::npos);
+    MM_CHECK(header.find("mem_available_kb") != std::string::npos);
+    MM_CHECK(header.find("shmem_kb") != std::string::npos);
+    std::ifstream json(out_dir + "/isolation_report.json");
+    const std::string text((std::istreambuf_iterator<char>(json)), std::istreambuf_iterator<char>());
+    MM_CHECK(text.find("\"major_faults\"") != std::string::npos);
+    std::filesystem::remove_all(out_dir);
 }

@@ -102,6 +102,18 @@ MemorySystemSample sample_memory_system(const DeviceProfile& profile) {
         else if (key == "Buffers:") sample.buffers_kb = val_kb;
         else if (key == "SwapTotal:") sample.swap_total_kb = val_kb;
         else if (key == "SwapFree:") swap_free_kb = val_kb;
+        else if (key == "Shmem:") sample.shmem_kb = val_kb;
+    }
+
+    std::ifstream vmstat("/proc/vmstat");
+    while (std::getline(vmstat, line)) {
+        if (line.rfind("pgmajfault ", 0) == 0) {
+            try {
+                sample.major_faults = std::stoull(line.substr(11));
+            } catch (...) {
+            }
+            break;
+        }
     }
 
     sample.used_kb =
@@ -145,6 +157,18 @@ MemoryProcessSample sample_memory_process_pids(pid_t root_pid,
     }
 
     return sample;
+}
+
+MemoryProcessDelta compute_memory_process_delta(const MemoryProcessSample& prev,
+                                                const MemoryProcessSample& curr) {
+    MemoryProcessDelta delta;
+    if (!prev.valid || !curr.valid) return delta;
+    // A process tree that loses members can report lower totals: clamp instead of wrapping.
+    delta.minor_faults =
+        curr.minor_faults >= prev.minor_faults ? curr.minor_faults - prev.minor_faults : 0ULL;
+    delta.major_faults =
+        curr.major_faults >= prev.major_faults ? curr.major_faults - prev.major_faults : 0ULL;
+    return delta;
 }
 
 MemoryProcessSample sample_memory_process(pid_t pid,

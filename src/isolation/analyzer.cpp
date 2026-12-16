@@ -107,6 +107,7 @@ AnalysisReport analyze_session(SessionData session,
         uint64_t disk_wchar = 0;
         uint64_t disk_read = 0;
         uint64_t disk_write = 0;
+        uint64_t major_faults = 0;
         double temp_c = 0.0;
     };
     std::map<uint64_t, TickProcessSum> tick_proc_sums;
@@ -126,6 +127,7 @@ AnalysisReport analyze_session(SessionData session,
         uint64_t disk_wchar = 0;
         uint64_t disk_read = 0;
         uint64_t disk_write = 0;
+        uint64_t major_faults = 0;
     };
     std::map<std::string, RoleAccum> role_accums;
 
@@ -149,6 +151,7 @@ AnalysisReport analyze_session(SessionData session,
         uint64_t disk_wchar = 0;
         uint64_t disk_read = 0;
         uint64_t disk_write = 0;
+        uint64_t major_faults = 0;
         double power_sum = 0.0;
         double power_peak = 0.0;
         double energy_gross_j = 0.0;
@@ -202,6 +205,7 @@ AnalysisReport analyze_session(SessionData session,
             t.disk_wchar += pt.io_wchar_delta_bytes;
             t.disk_read += pt.io_read_delta_bytes;
             t.disk_write += pt.io_write_delta_bytes;
+            t.major_faults += pt.major_faults_delta;
             t.temp_c = std::max(t.temp_c, pt.temp_c);
 
             const std::string role_key = pt.role.empty() ? ("pid_" + std::to_string(pt.pid)) : pt.role;
@@ -220,6 +224,7 @@ AnalysisReport analyze_session(SessionData session,
             ra.disk_wchar += pt.io_wchar_delta_bytes;
             ra.disk_read += pt.io_read_delta_bytes;
             ra.disk_write += pt.io_write_delta_bytes;
+            ra.major_faults += pt.major_faults_delta;
         }
     }
 
@@ -244,6 +249,7 @@ AnalysisReport analyze_session(SessionData session,
         a.disk_wchar += t.disk_wchar;
         a.disk_read += t.disk_read;
         a.disk_write += t.disk_write;
+        a.major_faults += t.major_faults;
 
         global_pss_peak_mb = std::max(global_pss_peak_mb, t.pss_mb);
         global_cpu_phys_peak = std::max(global_cpu_phys_peak, t.cpu_phys_pct);
@@ -270,6 +276,7 @@ AnalysisReport analyze_session(SessionData session,
         rs.disk_wchar_bytes = ra.disk_wchar;
         rs.disk_read_bytes = ra.disk_read;
         rs.disk_write_bytes = ra.disk_write;
+        rs.major_faults = ra.major_faults;
         report.roles.emplace(role_name, std::move(rs));
     }
 
@@ -302,6 +309,7 @@ AnalysisReport analyze_session(SessionData session,
         s.disk_wchar_bytes = a.disk_wchar;
         s.disk_read_bytes = a.disk_read;
         s.disk_write_bytes = a.disk_write;
+        s.major_faults = a.major_faults;
         s.energy_gross_j = a.energy_gross_j;
         s.energy_net_j = a.energy_net_j;
         s.temp_peak_c = a.temp_peak;

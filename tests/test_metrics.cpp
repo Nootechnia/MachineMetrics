@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <atomic>
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -178,6 +180,56 @@ MM_TEST(disjoint_process_tree_prevents_parent_child_double_counting) {
         std::fabs(static_cast<double>(split_sum_pss) - static_cast<double>(combined_pss)) /
         static_cast<double>(std::max<uint64_t>(1, combined_pss));
     MM_CHECK(diff_ratio < 0.10);
+}
+
+MM_TEST(memory_system_reports_shmem_and_major_fault_counter) {
+    const auto dev = mm::analyze_device();
+    const std::string shm_path = "/dev/shm/mm_unit_shm_" + std::to_string(::getpid());
+    const auto before = mm::metrics::sample_memory_system(dev);
+    {
+        std::ofstream out(shm_path, std::ios::binary);
+        std::vector<char> block(8ULL * 1024ULL * 1024ULL, 'S');
+        out.write(block.data(), static_cast<std::streamsize>(block.size()));
+    }
+    const auto after = mm::metrics::sample_memory_system(dev);
+    std::filesystem::remove(shm_path);
+
+    // tmpfs pages are counted as Shmem: invisible in per-process PSS but they consume RAM.
+    MM_CHECK(after.shmem_kb >= before.shmem_kb + 6000);
+    MM_CHECK(after.major_faults >= before.major_faults);
+    MM_CHECK(after.major_faults > 0);
+}
+
+MM_TEST(memory_process_delta_counts_major_faults_of_evicted_mapped_pages) {
+    const auto dev = mm::analyze_device();
+    // Disk-backed file (the working directory), not tmpfs: its page cache can be dropped.
+    const std::string path = "mm_unit_majflt_" + std::to_string(::getpid()) + ".bin";
+    constexpr std::size_t kSize = 4ULL * 1024ULL * 1024ULL;
+    {
+        std::ofstream out(path, std::ios::binary);
+        std::vector<char> block(kSize, 'F');
+        out.write(block.data(), static_cast<std::streamsize>(block.size()));
+    }
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    MM_CHECK(fd >= 0);
+    ::fdatasync(fd);
+    ::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+
+    const auto m0 = mm::metrics::sample_memory_process(::getpid(), dev, false);
+    void* map = ::mmap(nullptr, kSize, PROT_READ, MAP_PRIVATE, fd, 0);
+    MM_CHECK(map != MAP_FAILED);
+    volatile const char* p = static_cast<const char*>(map);
+    uint64_t sum = 0;
+    for (std::size_t i = 0; i < kSize; i += 4096) sum += static_cast<uint64_t>(p[i]);
+    const auto m1 = mm::metrics::sample_memory_process(::getpid(), dev, false);
+    ::munmap(map, kSize);
+    ::close(fd);
+    std::filesystem::remove(path);
+
+    MM_CHECK(sum > 0);
+    const auto d = mm::metrics::compute_memory_process_delta(m0, m1);
+    MM_CHECK(d.major_faults >= 1);
+    MM_CHECK(d.minor_faults + d.major_faults >= 1);
 }
 
 MM_TEST(cpu_oversubscription_counts_runnable_threads_not_sleeping_ones) {

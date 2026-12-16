@@ -89,7 +89,8 @@ bool export_timeseries_csv(const SessionData& session, const std::string& file_p
         << "oversub_ratio,cpu_avg_mhz,psi_cpu_some,"
         << "rss_kb,pss_kb,pss_anon_kb,pss_file_kb,private_dirty_kb,swap_kb,ram_pct_device,psi_mem_some,"
         << "io_rchar_kbps,io_wchar_kbps,io_read_kbps,io_write_kbps,disk_util_pct,psi_io_some,"
-        << "gpu_busy_pct,vram_used_kb,gtt_used_kb,power_gpu_w,power_rapl_w,energy_delta_j,temp_c\n";
+        << "gpu_busy_pct,vram_used_kb,gtt_used_kb,power_gpu_w,power_rapl_w,energy_delta_j,temp_c,"
+        << "major_faults_delta,minor_faults_delta,mem_available_kb,shmem_kb\n";
 
     out << std::fixed << std::setprecision(4);
     for (const auto& pt : session.timeseries) {
@@ -128,7 +129,11 @@ bool export_timeseries_csv(const SessionData& session, const std::string& file_p
             << pt.power_gpu_w << ','
             << pt.power_rapl_w << ','
             << pt.energy_delta_j << ','
-            << pt.temp_c << '\n';
+            << pt.temp_c << ','
+            << pt.major_faults_delta << ','
+            << pt.minor_faults_delta << ','
+            << pt.mem_available_kb << ','
+            << pt.shmem_kb << '\n';
     }
     return out.good();
 }
@@ -244,6 +249,7 @@ bool export_isolation_report_json(const AnalysisReport& report, const std::strin
             << "\"disk_wchar_bytes\":" << ps.disk_wchar_bytes << ","
             << "\"disk_read_bytes\":" << ps.disk_read_bytes << ","
             << "\"disk_write_bytes\":" << ps.disk_write_bytes << ","
+            << "\"major_faults\":" << ps.major_faults << ","
             << "\"power_avg_w\":" << json_double(ps.power_avg_w, 3) << ","
             << "\"energy_gross_j\":" << json_double(ps.energy_gross_j, 4) << ","
             << "\"energy_net_j\":" << json_double(ps.energy_net_j, 4) << ","
@@ -269,7 +275,8 @@ bool export_isolation_report_json(const AnalysisReport& report, const std::strin
             << "\"disk_rchar_bytes\":" << rs.disk_rchar_bytes << ","
             << "\"disk_wchar_bytes\":" << rs.disk_wchar_bytes << ","
             << "\"disk_read_bytes\":" << rs.disk_read_bytes << ","
-            << "\"disk_write_bytes\":" << rs.disk_write_bytes
+            << "\"disk_write_bytes\":" << rs.disk_write_bytes << ","
+            << "\"major_faults\":" << rs.major_faults
             << "}";
     }
     out << "\n  },\n";
@@ -358,8 +365,8 @@ bool export_markdown_report(const AnalysisReport& report, const std::string& fil
     out << "| Total Net Energy (J) | " << iso.total_energy_net_j << " |\n\n";
 
     out << "## Per-Phase Resource Breakdown\n\n";
-    out << "| Phase | Duration (ms) | Proc CPU (% phys) | Oversub | PSS Peak (MiB) | Anon (MiB) | File (MiB) | Disk R/W (KiB) | Net Energy (J) |\n";
-    out << "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+    out << "| Phase | Duration (ms) | Proc CPU (% phys) | Oversub | PSS Peak (MiB) | Anon (MiB) | File (MiB) | Major Faults | Disk R/W (KiB) | Net Energy (J) |\n";
+    out << "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
     for (const auto& [name, ps] : report.phases) {
         out << "| `" << name << "` | "
             << ps.duration_ms << " | "
@@ -368,6 +375,7 @@ bool export_markdown_report(const AnalysisReport& report, const std::string& fil
             << ps.pss_peak_mb << " | "
             << ps.pss_anon_peak_mb << " | "
             << ps.pss_file_peak_mb << " | "
+            << ps.major_faults << " | "
             << (static_cast<double>(ps.disk_read_bytes) / 1024.0) << " / "
             << (static_cast<double>(ps.disk_write_bytes) / 1024.0) << " | "
             << ps.energy_net_j << " |\n";
@@ -376,8 +384,8 @@ bool export_markdown_report(const AnalysisReport& report, const std::string& fil
 
     if (!report.roles.empty()) {
         out << "## Per-Role Resource Breakdown\n\n";
-        out << "| Role | CPU (% phys) | Max Threads | Oversub | PSS Peak (MiB) | Anon (MiB) | File (MiB) | Disk R/W (KiB) | Logical R/W (KiB) |\n";
-        out << "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        out << "| Role | CPU (% phys) | Max Threads | Oversub | PSS Peak (MiB) | Anon (MiB) | File (MiB) | Major Faults | Disk R/W (KiB) | Logical R/W (KiB) |\n";
+        out << "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
         for (const auto& [rname, rs] : report.roles) {
             out << "| `" << rname << "` | "
                 << rs.cpu_mean_phys_pct << " | "
@@ -386,6 +394,7 @@ bool export_markdown_report(const AnalysisReport& report, const std::string& fil
                 << rs.pss_peak_mb << " | "
                 << rs.pss_anon_peak_mb << " | "
                 << rs.pss_file_peak_mb << " | "
+                << rs.major_faults << " | "
                 << (static_cast<double>(rs.disk_read_bytes) / 1024.0) << " / "
                 << (static_cast<double>(rs.disk_write_bytes) / 1024.0) << " | "
                 << (static_cast<double>(rs.disk_rchar_bytes) / 1024.0) << " / "

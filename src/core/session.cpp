@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <map>
 #include <pthread.h>
 #include <sched.h>
+#include <sstream>
 #include <unistd.h>
 
 #include "machinemetrics/core/clock.hpp"
@@ -21,6 +23,53 @@ void maybe_pin_current_thread(int32_t cpu_index) {
     ::pthread_setaffinity_np(::pthread_self(), sizeof(cpu_set_t), &set);
 }
 
+
+/// comm and parent pid from /proc/<pid>/stat.
+bool read_comm_and_ppid(pid_t pid, std::string& comm, pid_t& ppid) {
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(in, line)) return false;
+    const auto lparen = line.find('(');
+    const auto rparen = line.rfind(')');
+    if (lparen == std::string::npos || rparen == std::string::npos || rparen <= lparen) return false;
+    comm = line.substr(lparen + 1, rparen - lparen - 1);
+    std::istringstream iss(line.substr(rparen + 2));
+    char state = '?';
+    long parent = 0;
+    if (!(iss >> state >> parent)) return false;
+    ppid = static_cast<pid_t>(parent);
+    return true;
+}
+
+/// Value following `--port` in the process command line, or empty.
+std::string port_from_cmdline(pid_t pid) {
+    std::ifstream in("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
+    std::vector<std::string> args;
+    std::string arg;
+    while (std::getline(in, arg, '\0')) args.push_back(arg);
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] == "--port") return args[i + 1];
+    }
+    return {};
+}
+
+/// Copies fault, shared-memory and availability fields shared by live and finalized points.
+void fill_system_memory_fields(TimeSeriesPoint& pt,
+                               const metrics::MemorySystemSample& prev,
+                               const metrics::MemorySystemSample& curr) {
+    pt.mem_available_kb = curr.available_kb;
+    pt.shmem_kb = curr.shmem_kb;
+    pt.major_faults_delta =
+        curr.major_faults >= prev.major_faults ? curr.major_faults - prev.major_faults : 0ULL;
+}
+
+void fill_process_fault_fields(TimeSeriesPoint& pt,
+                               const metrics::MemoryProcessSample& prev,
+                               const metrics::MemoryProcessSample& curr) {
+    const auto d = metrics::compute_memory_process_delta(prev, curr);
+    pt.major_faults_delta = d.major_faults;
+    pt.minor_faults_delta = d.minor_faults;
+}
 }  // namespace
 
 LabSession::LabSession(std::string experiment_id,
@@ -211,7 +260,40 @@ void LabSession::record_storage_checkpoint(const std::string& path, const std::s
     storage_checkpoints_.push_back(std::move(cp));
 }
 
+void LabSession::attach_new_child_programs() {
+    std::vector<metrics::TargetProcess> targets_copy;
+    std::vector<pid_t> tracked;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        targets_copy = targets_;
+        tracked = ever_attached_pids_;
+    }
+    for (const auto& t : targets_copy) {
+        if (!t.include_children) continue;
+        for (pid_t p : metrics::collect_process_tree(t.pid, tracked)) {
+            if (p == t.pid || !inspected_child_pids_.insert(p).second) continue;
+            std::string comm;
+            pid_t ppid = 0;
+            std::string parent_comm;
+            pid_t grandparent = 0;
+            if (!read_comm_and_ppid(p, comm, ppid)) continue;
+            if (!read_comm_and_ppid(ppid, parent_comm, grandparent)) continue;
+            // A fork that has not exec'd yet still carries the parent's comm: look again later.
+            if (comm == parent_comm) {
+                inspected_child_pids_.erase(p);
+                continue;
+            }
+            const std::string port = port_from_cmdline(p);
+            attach_process(p, comm + ":" + (port.empty() ? std::to_string(p) : port), true,
+                           t.include_threads);
+        }
+    }
+}
+
 void LabSession::push_snapshot_now() {
+    if (config_.split_child_programs) {
+        attach_new_child_programs();
+    }
     std::vector<metrics::TargetProcess> targets_copy;
     std::vector<pid_t> excluded_copy;
     int32_t run_idx = -1;
@@ -271,6 +353,7 @@ void LabSession::push_snapshot_now() {
             sys_pt.swap_kb = curr.raw.memory_system.swap_used_kb;
             sys_pt.ram_pct_device = curr.raw.memory_system.used_pct;
             sys_pt.psi_mem_some = curr.raw.memory_system.psi.some_avg10;
+            fill_system_memory_fields(sys_pt, prev.raw.memory_system, curr.raw.memory_system);
             sys_pt.io_read_kbps = disk_sys_delta.read_kbps;
             sys_pt.io_write_kbps = disk_sys_delta.write_kbps;
             sys_pt.disk_util_pct = disk_sys_delta.max_device_util_pct;
@@ -339,6 +422,7 @@ void LabSession::push_snapshot_now() {
                     pt.io_wchar_delta_bytes = dd.wchar_delta_bytes;
                     pt.io_read_delta_bytes = dd.read_delta_bytes;
                     pt.io_write_delta_bytes = dd.write_delta_bytes;
+                    fill_process_fault_fields(pt, pit->second.memory, ps.memory);
                 }
                 pt.rss_kb = ps.memory.rss_kb;
                 pt.pss_kb = ps.memory.pss_kb;
@@ -459,6 +543,7 @@ SessionData LabSession::finalize() {
         sys_pt.swap_kb = curr.raw.memory_system.swap_used_kb;
         sys_pt.ram_pct_device = curr.raw.memory_system.used_pct;
         sys_pt.psi_mem_some = curr.raw.memory_system.psi.some_avg10;
+        fill_system_memory_fields(sys_pt, prev.raw.memory_system, curr.raw.memory_system);
 
         sys_pt.io_read_kbps = disk_sys_delta.read_kbps;
         sys_pt.io_write_kbps = disk_sys_delta.write_kbps;
@@ -536,6 +621,7 @@ SessionData LabSession::finalize() {
                 pt.io_wchar_delta_bytes = disk_d.wchar_delta_bytes;
                 pt.io_read_delta_bytes = disk_d.read_delta_bytes;
                 pt.io_write_delta_bytes = disk_d.write_delta_bytes;
+                fill_process_fault_fields(pt, prev_it->second.memory, ps.memory);
             } else {
                 pt.process_count = ps.cpu.process_count;
                 pt.active_threads = ps.cpu.thread_count;

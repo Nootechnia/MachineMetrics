@@ -17,6 +17,10 @@ struct MemorySystemSample {
     uint64_t buffers_kb = 0;
     uint64_t swap_total_kb = 0;
     uint64_t swap_used_kb = 0;
+    /// tmpfs and shared memory pages: they consume RAM without appearing in any process PSS.
+    uint64_t shmem_kb = 0;
+    /// Cumulative major page faults of the whole host (`pgmajfault` in /proc/vmstat).
+    uint64_t major_faults = 0;
     double used_pct = 0.0;
     PsiSample psi;
 };
@@ -47,7 +51,17 @@ struct MemoryProcessSample {
     double ram_pct_of_device = 0.0;
 };
 
-/// Samples host RAM, cache, swap, and memory PSI pressure.
+/// Page faults between two samples of the same process (tree). Major faults read from storage:
+/// with mmap-loaded weights they reveal pages evicted under memory pressure and read again.
+struct MemoryProcessDelta {
+    uint64_t minor_faults = 0;
+    uint64_t major_faults = 0;
+};
+
+MemoryProcessDelta compute_memory_process_delta(const MemoryProcessSample& prev,
+                                                const MemoryProcessSample& curr);
+
+/// Samples host RAM, cache, shared memory, swap, major faults, and memory PSI pressure.
 MemorySystemSample sample_memory_system(const DeviceProfile& profile);
 
 /// Samples process (or process-tree) memory separating PSS, anonymous, and file-backed mmap pages.

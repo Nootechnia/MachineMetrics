@@ -17,7 +17,7 @@ void print_usage() {
         << "  mm-lab device [--json] [--mount <path>]\n"
         << "  mm-lab calibrate [--duration-ms <ms>] [--interval-ms <ms>] [--out <dir>]\n"
         << "  mm-lab run --id <name> [--interval-ms <ms>] [--baseline-ms <ms>] [--runs <n>]\n"
-        << "             [--out <dir>] -- <command> [args...]\n"
+        << "             [--out <dir>] [--split-children] -- <command> [args...]\n"
         << "  mm-lab probe --port <p> [--host 127.0.0.1] [--pid <pid>] [--prompt <text>]\n"
         << "               [--system <text>] [--max-tokens <n>] [--temperature <t>]\n"
         << "               [--grammar-file <path>] [--batch] [--embeddings]\n"
@@ -102,6 +102,7 @@ int cmd_run(const std::vector<std::string>& args) {
     uint32_t baseline_ms = 300;
     uint32_t runs = 1;
     std::string out_dir;
+    bool split_children = false;
     std::vector<std::string> cmd_argv;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -118,6 +119,8 @@ int cmd_run(const std::vector<std::string>& args) {
             runs = static_cast<uint32_t>(std::stoul(args[++i]));
         } else if (args[i] == "--out" && i + 1 < args.size()) {
             out_dir = args[++i];
+        } else if (args[i] == "--split-children") {
+            split_children = true;
         }
     }
 
@@ -131,6 +134,7 @@ int cmd_run(const std::vector<std::string>& args) {
     mm::SessionConfig cfg;
     cfg.sampling_interval_ms = interval_ms;
     cfg.attach_self = false;
+    cfg.split_child_programs = split_children;
 
     mm::LabSession session(exp_id, device, cfg);
     session.start();

@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <sys/types.h>
 #include <thread>
@@ -30,6 +31,10 @@ struct SessionConfig {
     int32_t sampler_cpu_core = -1;
     /// Automatically attach the current process (getpid()) as role "host".
     bool attach_self = true;
+    /// Attach every descendant that runs a different program than its parent as its own role,
+    /// named `<comm>:<port>` when its command line has `--port <n>`, else `<comm>:<pid>`.
+    /// Splits launchers from the servers they spawn (e.g. a script and several inference engines).
+    bool split_child_programs = false;
 };
 
 struct TimeSeriesPoint {
@@ -61,6 +66,13 @@ struct TimeSeriesPoint {
     uint64_t swap_kb = 0;
     double ram_pct_device = 0.0;
     double psi_mem_some = 0.0;
+    /// Page faults since the previous sample (process scope: the tree; system scope: host-wide
+    /// major faults only).
+    uint64_t major_faults_delta = 0;
+    uint64_t minor_faults_delta = 0;
+    /// System scope only: MemAvailable and Shmem (tmpfs and shared memory).
+    uint64_t mem_available_kb = 0;
+    uint64_t shmem_kb = 0;
 
     // Disk & I/O metrics
     double io_rchar_kbps = 0.0;
@@ -175,6 +187,7 @@ private:
 
     void sampling_loop();
     void push_snapshot_now();
+    void attach_new_child_programs();
 
     std::string experiment_id_;
     std::string started_at_utc_;
@@ -196,6 +209,7 @@ private:
     std::vector<std::string> phase_stack_;
     std::vector<metrics::TargetProcess> targets_;
     std::vector<pid_t> ever_attached_pids_;
+    std::set<pid_t> inspected_child_pids_;
     std::vector<EventRecord> events_;
     std::vector<ToolExecutionRecord> io_records_;
     std::vector<StorageCheckpointRecord> storage_checkpoints_;

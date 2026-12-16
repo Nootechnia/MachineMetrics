@@ -41,6 +41,8 @@ struct PhaseMetricsSummary {
     uint64_t disk_wchar_bytes = 0;
     uint64_t disk_read_bytes = 0;
     uint64_t disk_write_bytes = 0;
+    /// Major page faults of the tracked processes during the phase.
+    uint64_t major_faults = 0;
     double power_avg_w = 0.0;
     double power_peak_w = 0.0;
     double energy_gross_j = 0.0;
@@ -64,6 +66,7 @@ struct RoleMetricsSummary {
     uint64_t disk_wchar_bytes = 0;
     uint64_t disk_read_bytes = 0;
     uint64_t disk_write_bytes = 0;
+    uint64_t major_faults = 0;
 };
 
 struct IsolationBreakdown {
