@@ -540,7 +540,7 @@ SessionData LabSession::finalize() {
                 pt.process_count = ps.cpu.process_count;
                 pt.active_threads = ps.cpu.thread_count;
                 if (device_.cpu.physical_cores > 0) {
-                    pt.oversub_ratio = static_cast<double>(ps.cpu.thread_count) /
+                    pt.oversub_ratio = static_cast<double>(ps.cpu.running_threads) /
                                        static_cast<double>(device_.cpu.physical_cores);
                 }
             }

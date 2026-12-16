@@ -78,6 +78,24 @@ ParsedStatLine parse_proc_stat_file(const std::string& path) {
     return res;
 }
 
+/// Counts tasks of `pid` in state R reading only the state field of each task stat file.
+uint32_t count_running_tasks(pid_t pid) {
+    uint32_t running = 0;
+    std::error_code ec;
+    const fs::path task_dir = fs::path("/proc") / std::to_string(pid) / "task";
+    for (const auto& entry : fs::directory_iterator(task_dir, ec)) {
+        std::ifstream in(entry.path() / "stat");
+        std::string content;
+        if (!std::getline(in, content)) continue;
+        const auto rparen = content.rfind(')');
+        if (rparen != std::string::npos && rparen + 2 < content.size() &&
+            content[rparen + 2] == 'R') {
+            ++running;
+        }
+    }
+    return running;
+}
+
 void read_ctxt_switches(pid_t pid, uint64_t& vol, uint64_t& nonvol) {
     std::ifstream in("/proc/" + std::to_string(pid) + "/status");
     if (!in.is_open()) return;
@@ -366,6 +384,9 @@ CpuProcessSample sample_cpu_process_pids(pid_t root_pid,
         sample.valid = true;
         ++sample.process_count;
         sample.thread_count += st.num_threads;
+        if (!include_threads) {
+            sample.running_threads += count_running_tasks(p);
+        }
         sample.utime_ticks += st.utime;
         sample.stime_ticks += st.stime;
         read_ctxt_switches(p, sample.voluntary_ctxt_switches, sample.nonvoluntary_ctxt_switches);
@@ -385,6 +406,7 @@ CpuProcessSample sample_cpu_process_pids(pid_t root_pid,
                 }
                 ts.name = tst.comm;
                 ts.state = tst.state;
+                if (tst.state == 'R') ++sample.running_threads;
                 ts.last_cpu = tst.processor;
                 ts.utime_ticks = tst.utime;
                 ts.stime_ticks = tst.stime;
@@ -408,9 +430,10 @@ CpuProcessDelta compute_cpu_process_delta(const CpuProcessSample& prev,
     CpuProcessDelta delta;
     delta.process_count = curr.process_count;
     delta.thread_count = curr.thread_count;
+    delta.running_threads = curr.running_threads;
     if (profile.cpu.physical_cores > 0) {
         delta.oversubscription_ratio =
-            static_cast<double>(curr.thread_count) /
+            static_cast<double>(curr.running_threads) /
             static_cast<double>(profile.cpu.physical_cores);
     }
 

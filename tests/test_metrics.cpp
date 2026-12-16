@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -177,4 +178,39 @@ MM_TEST(disjoint_process_tree_prevents_parent_child_double_counting) {
         std::fabs(static_cast<double>(split_sum_pss) - static_cast<double>(combined_pss)) /
         static_cast<double>(std::max<uint64_t>(1, combined_pss));
     MM_CHECK(diff_ratio < 0.10);
+}
+
+MM_TEST(cpu_oversubscription_counts_runnable_threads_not_sleeping_ones) {
+    const auto dev = mm::analyze_device();
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> busy;
+    for (int i = 0; i < 2; ++i) {
+        busy.emplace_back([&stop]() {
+            volatile double acc = 0.0;
+            while (!stop.load(std::memory_order_relaxed)) acc = acc + 1.0;
+            (void)acc;
+        });
+    }
+    std::vector<std::thread> sleeping;
+    for (int i = 0; i < 6; ++i) {
+        sleeping.emplace_back([&stop]() {
+            while (!stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const auto s0 = mm::metrics::sample_cpu_process(::getpid(), false, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const auto s1 = mm::metrics::sample_cpu_process(::getpid(), false, false);
+    stop = true;
+    for (auto& t : busy) t.join();
+    for (auto& t : sleeping) t.join();
+
+    MM_CHECK(s1.thread_count >= 9);
+    MM_CHECK(s1.running_threads >= 2);
+    MM_CHECK(s1.running_threads < s1.thread_count);
+    const auto d = mm::metrics::compute_cpu_process_delta(s0, s1, dev);
+    MM_CHECK(d.running_threads == s1.running_threads);
+    MM_CHECK(std::fabs(d.oversubscription_ratio -
+                       static_cast<double>(s1.running_threads) /
+                           static_cast<double>(dev.cpu.physical_cores)) < 1e-9);
 }

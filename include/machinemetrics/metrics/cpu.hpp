@@ -97,6 +97,8 @@ struct CpuProcessSample {
     bool valid = false;
     uint32_t process_count = 0;
     uint32_t thread_count = 0;
+    /// Threads in state R (running or runnable) at sampling time.
+    uint32_t running_threads = 0;
     uint64_t utime_ticks = 0;
     uint64_t stime_ticks = 0;
     uint64_t voluntary_ctxt_switches = 0;
@@ -114,7 +116,9 @@ struct CpuProcessDelta {
     double cpu_pct_logical_threads = 0.0;
     uint32_t process_count = 0;
     uint32_t thread_count = 0;
-    /// Ratio of active process threads to host physical cores (>1.0 indicates oversubscription).
+    uint32_t running_threads = 0;
+    /// Runnable threads (state R) over host physical cores (>1.0 indicates oversubscription).
+    /// Sleeping pool threads are excluded: they hold no core.
     double oversubscription_ratio = 0.0;
     uint64_t voluntary_ctxt_delta = 0;
     uint64_t nonvoluntary_ctxt_delta = 0;
