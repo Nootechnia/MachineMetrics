@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "machinemetrics/device/device_profile.hpp"
+#include "machinemetrics/metrics/gpu.hpp"
 
 namespace mm::metrics {
 
@@ -38,6 +39,9 @@ struct PowerDelta {
 
 /// Samples available RAPL energy counters, hwmon instantaneous power, and thermal sensors.
 PowerThermalSample sample_power_thermal(const DeviceProfile& profile);
+
+/// Overload reusing an already-captured GPU sample to avoid duplicate sysfs DRM reads per tick.
+PowerThermalSample sample_power_thermal(const DeviceProfile& profile, const GpuSample& gpu);
 
 /// Computes energy (Joules) and average power (Watts) between two power samples, handling counter wraparound.
 PowerDelta compute_power_delta(const PowerThermalSample& prev,

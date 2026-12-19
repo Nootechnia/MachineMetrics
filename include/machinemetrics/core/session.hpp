@@ -209,6 +209,7 @@ private:
     std::vector<std::string> phase_stack_;
     std::vector<metrics::TargetProcess> targets_;
     std::vector<pid_t> ever_attached_pids_;
+    std::map<pid_t, pid_t> child_to_parent_;
     std::set<pid_t> inspected_child_pids_;
     std::vector<EventRecord> events_;
     std::vector<ToolExecutionRecord> io_records_;

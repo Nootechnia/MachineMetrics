@@ -28,7 +28,17 @@ std::string extract_json_str(const std::string& line, const std::string& key) {
     while (pos < line.size()) {
         char c = line[pos++];
         if (escaped) {
-            out.push_back(c);
+            switch (c) {
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                default: out.push_back(c); break;
+            }
             escaped = false;
         } else if (c == '\\') {
             escaped = true;

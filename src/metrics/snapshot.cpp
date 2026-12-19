@@ -13,7 +13,7 @@ RawSnapshot capture_snapshot(const DeviceProfile& profile,
     snap.memory_system = sample_memory_system(profile);
     snap.disk_system = sample_disk_system(profile);
     snap.gpu = sample_gpu(profile);
-    snap.power = sample_power_thermal(profile);
+    snap.power = sample_power_thermal(profile, snap.gpu);
 
     // Collect all explicitly tracked (and previously detached) root PIDs so parent targets with
     // include_children=true prune child subtrees owned by independent roles (zero double-counting

@@ -142,6 +142,7 @@ AnalysisReport analyze_session(SessionData session,
         double proc_cpu_single_sum = 0.0;
         double proc_cpu_single_peak = 0.0;
         double proc_cpu_phys_sum = 0.0;
+        double proc_cpu_phys_peak = 0.0;
         double oversub_peak = 0.0;
         double pss_peak_mb = 0.0;
         double rss_peak_mb = 0.0;
@@ -179,10 +180,7 @@ AnalysisReport analyze_session(SessionData session,
 
             if (global_prev_sys_ts_ms >= 0.0 && pt.ts_rel_ms > global_prev_sys_ts_ms) {
                 const double dt_ms = pt.ts_rel_ms - global_prev_sys_ts_ms;
-                const double dt_s = dt_ms / 1000.0;
                 a.active_duration_ms += dt_ms;
-                const double net_w = std::max(0.0, pw - report.isolation.l0_baseline_power_w);
-                a.energy_net_j += std::min(pt.energy_delta_j, net_w * dt_s);
             }
             global_prev_sys_ts_ms = pt.ts_rel_ms;
         } else if (pt.scope == "process") {
@@ -240,6 +238,7 @@ AnalysisReport analyze_session(SessionData session,
         a.proc_cpu_single_sum += t.cpu_single_pct;
         a.proc_cpu_single_peak = std::max(a.proc_cpu_single_peak, t.cpu_single_pct);
         a.proc_cpu_phys_sum += t.cpu_phys_pct;
+        a.proc_cpu_phys_peak = std::max(a.proc_cpu_phys_peak, t.cpu_phys_pct);
         a.oversub_peak = std::max(a.oversub_peak, t.oversub_ratio);
         a.pss_peak_mb = std::max(a.pss_peak_mb, t.pss_mb);
         a.rss_peak_mb = std::max(a.rss_peak_mb, t.rss_mb);
@@ -299,6 +298,7 @@ AnalysisReport analyze_session(SessionData session,
             s.cpu_proc_mean_single_pct = a.proc_cpu_single_sum / static_cast<double>(a.proc_n);
             s.cpu_proc_peak_single_pct = a.proc_cpu_single_peak;
             s.cpu_proc_mean_phys_pct = a.proc_cpu_phys_sum / static_cast<double>(a.proc_n);
+            s.cpu_proc_peak_phys_pct = a.proc_cpu_phys_peak;
         }
         s.oversub_peak_ratio = a.oversub_peak;
         s.pss_peak_mb = a.pss_peak_mb;
@@ -311,7 +311,13 @@ AnalysisReport analyze_session(SessionData session,
         s.disk_write_bytes = a.disk_write;
         s.major_faults = a.major_faults;
         s.energy_gross_j = a.energy_gross_j;
-        s.energy_net_j = a.energy_net_j;
+        // Phase-level subtraction avoids per-tick rectification bias on noisy hwmon sensors.
+        if (phase == "baseline") {
+            s.energy_net_j = 0.0;
+        } else {
+            const double baseline_j = report.isolation.l0_baseline_power_w * (s.duration_ms / 1000.0);
+            s.energy_net_j = std::max(0.0, s.energy_gross_j - baseline_j);
+        }
         s.temp_peak_c = a.temp_peak;
 
         if (phase != "baseline") {
@@ -362,15 +368,19 @@ AnalysisReport analyze_session(SessionData session,
     report.isolation.l4_engine_overhead_mean_ms = report.engine_overhead_ms.mean;
 
     if (total_output_tokens > 0) {
-        if (report.isolation.total_energy_net_j > 0.0) {
+        // Use dynamic inference energy (L5) so cold model_load does not distort per-token energy.
+        const double token_energy_j =
+            report.isolation.l5_model_dynamic_energy_net_j > 0.0
+                ? report.isolation.l5_model_dynamic_energy_net_j
+                : report.isolation.total_energy_net_j;
+        if (token_energy_j > 0.0) {
             report.isolation.j_per_output_token =
-                report.isolation.total_energy_net_j / static_cast<double>(total_output_tokens);
+                token_energy_j / static_cast<double>(total_output_tokens);
         }
         if (total_decode_s > 0.0) {
             report.isolation.tokens_per_sec =
                 static_cast<double>(total_output_tokens) / total_decode_s;
-            const double avg_net_power_w =
-                report.isolation.total_energy_net_j / total_decode_s;
+            const double avg_net_power_w = token_energy_j / total_decode_s;
             if (avg_net_power_w > 0.0) {
                 report.isolation.tokens_per_sec_per_watt =
                     report.isolation.tokens_per_sec / avg_net_power_w;
@@ -397,7 +407,19 @@ AnalysisReport analyze_session(SessionData session,
         const PhaseMetricsSummary* phase_ptr = nullptr;
         if (!b.phase.empty()) {
             auto it = report.phases.find(b.phase);
-            if (it != report.phases.end()) phase_ptr = &it->second;
+            if (it != report.phases.end()) {
+                phase_ptr = &it->second;
+            } else {
+                AssertionResult ar;
+                ar.budget_name = b.name;
+                ar.metric_name = "phase_missing:" + b.phase;
+                ar.threshold = 1.0;
+                ar.observed = 0.0;
+                ar.passed = false;
+                report.all_assertions_passed = false;
+                report.assertions.push_back(std::move(ar));
+                continue;
+            }
         }
         if (b.max_pss_mb.has_value()) {
             const double obs = phase_ptr ? phase_ptr->pss_peak_mb : global_pss_peak_mb;
@@ -411,7 +433,7 @@ AnalysisReport analyze_session(SessionData session,
         }
         if (b.max_cpu_norm_phys_pct.has_value()) {
             const double obs =
-                phase_ptr ? phase_ptr->cpu_proc_mean_phys_pct : global_cpu_phys_peak;
+                phase_ptr ? phase_ptr->cpu_proc_peak_phys_pct : global_cpu_phys_peak;
             check_le(b.name, "max_cpu_norm_phys_pct", *b.max_cpu_norm_phys_pct, obs);
         }
         if (b.max_oversub_ratio.has_value()) {

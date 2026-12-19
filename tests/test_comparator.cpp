@@ -82,3 +82,27 @@ MM_TEST(comparator_loads_reports_computes_deltas_and_exports_tables) {
 
     std::filesystem::remove_all(base);
 }
+
+MM_TEST(comparator_weights_phase_cpu_by_duration) {
+    const std::string base = "/tmp/mm_cmp_w_" + std::to_string(::getpid());
+    const std::string dir_a = base + "/run_a";
+    std::filesystem::create_directories(dir_a);
+    {
+        std::ofstream out(dir_a + "/isolation_report.json");
+        out << R"({
+  "experiment_id": "weighted",
+  "total_duration_ms": 10000.0,
+  "isolation": {},
+  "latency_ms": {},
+  "phases": {
+    "short_idle": { "duration_ms": 100.0, "cpu_proc_mean_phys_pct": 1.0, "pss_peak_mb": 100.0 },
+    "long_decode": { "duration_ms": 9900.0, "cpu_proc_mean_phys_pct": 100.0, "pss_peak_mb": 200.0 }
+  }
+})";
+    }
+    mm::RunSummaryMetrics ma;
+    MM_CHECK(mm::load_run_summary(dir_a, "Weighted", ma));
+    // Weighted average: (1*100 + 100*9900) / 10000 = 99.01 (NOT unweighted 50.5!)
+    MM_CHECK(std::abs(ma.cpu_proc_mean_phys_pct - 99.01) < 1e-3);
+    std::filesystem::remove_all(base);
+}

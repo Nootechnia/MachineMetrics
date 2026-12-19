@@ -147,7 +147,13 @@ void LabSession::attach_process(pid_t pid,
                                 bool include_children,
                                 bool include_threads) {
     if (pid <= 0) return;
+    std::string comm;
+    pid_t ppid = 0;
+    const bool has_ppid = read_comm_and_ppid(pid, comm, ppid);
     std::lock_guard<std::mutex> lock(state_mutex_);
+    if (has_ppid && ppid > 0) {
+        child_to_parent_[pid] = ppid;
+    }
     if (std::find(ever_attached_pids_.begin(), ever_attached_pids_.end(), pid) ==
         ever_attached_pids_.end()) {
         ever_attached_pids_.push_back(pid);
@@ -188,7 +194,25 @@ void LabSession::record_event(EventRecord record) {
                 phase_stack_.pop_back();
             }
             break;
+        case EventKind::EngineSpawn:
+            // Tag engine initialization as L2 when not already loading model weights.
+            if (phase_stack_.empty() ||
+                (phase_stack_.back() != "model_load" && phase_stack_.back() != "engine_init")) {
+                phase_stack_.push_back("engine_init");
+            }
+            break;
+        case EventKind::EngineReady:
+            if (!phase_stack_.empty()) {
+                auto it = std::find(phase_stack_.rbegin(), phase_stack_.rend(), std::string("engine_init"));
+                if (it != phase_stack_.rend()) {
+                    phase_stack_.erase(std::next(it).base());
+                }
+            }
+            break;
         case EventKind::ModelLoadStart:
+            if (!phase_stack_.empty() && phase_stack_.back() == "engine_init") {
+                phase_stack_.pop_back();
+            }
             phase_stack_.push_back("model_load");
             break;
         case EventKind::ModelLoadEnd:
@@ -446,6 +470,9 @@ void LabSession::push_snapshot_now() {
         has_prev_live_raw_ = true;
     }
 
+    if (ring_.full()) {
+        ring_.drain_into(drained_snapshots_);
+    }
     ring_.try_push(std::move(tagged));
 }
 
@@ -502,13 +529,74 @@ SessionData LabSession::finalize() {
     out.timeseries.reserve(drained_snapshots_.size() * 2);
 
     std::map<pid_t, metrics::ProcessSnapshotRaw> prev_proc_by_pid;
+    std::map<pid_t, metrics::DiskProcessSample> max_disk_by_pid;
+    std::set<pid_t> alive_prev_pids;
+    std::set<pid_t> credited_exited_pids;
     for (const auto& ps : drained_snapshots_.front().raw.processes) {
         prev_proc_by_pid[ps.pid] = ps;
+        alive_prev_pids.insert(ps.pid);
+        if (ps.disk.valid) {
+            max_disk_by_pid[ps.pid] = ps.disk;
+        }
     }
+
+    // Track cumulative I/O of independently monitored children that have exited.
+    // On Linux, reaping an exited child via waitpid() adds the child's /proc/<pid>/io
+    // counters onto the parent's /proc/<ppid>/io, which would otherwise double-count
+    // I/O already attributed to the child role while it was alive.
+    struct ReapedIoCredit {
+        uint64_t rchar = 0;
+        uint64_t wchar = 0;
+        uint64_t read = 0;
+        uint64_t write = 0;
+    };
+    std::map<pid_t, ReapedIoCredit> pending_reap_credit;
+    std::map<pid_t, pid_t> child_to_parent_copy;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        child_to_parent_copy = child_to_parent_;
+    }
+
+    const auto credit_child_exit = [&](pid_t child_pid) {
+        if (!credited_exited_pids.insert(child_pid).second) return;
+        auto pp_it = child_to_parent_copy.find(child_pid);
+        auto disk_it = max_disk_by_pid.find(child_pid);
+        if (pp_it != child_to_parent_copy.end() && disk_it != max_disk_by_pid.end()) {
+            auto& credit = pending_reap_credit[pp_it->second];
+            credit.rchar += disk_it->second.rchar_bytes;
+            credit.wchar += disk_it->second.wchar_bytes;
+            credit.read += disk_it->second.read_bytes;
+            credit.write += disk_it->second.write_bytes;
+        }
+    };
 
     for (std::size_t i = 1; i < drained_snapshots_.size(); ++i) {
         const auto& prev = drained_snapshots_[i - 1];
         const auto& curr = drained_snapshots_[i];
+
+        std::set<pid_t> alive_curr_pids;
+        for (const auto& ps : curr.raw.processes) {
+            if (ps.cpu.valid || ps.memory.valid) {
+                alive_curr_pids.insert(ps.pid);
+                if (ps.disk.valid) {
+                    auto& md = max_disk_by_pid[ps.pid];
+                    md.valid = true;
+                    md.rchar_bytes = std::max(md.rchar_bytes, ps.disk.rchar_bytes);
+                    md.wchar_bytes = std::max(md.wchar_bytes, ps.disk.wchar_bytes);
+                    md.read_bytes = std::max(md.read_bytes, ps.disk.read_bytes);
+                    md.write_bytes = std::max(md.write_bytes, ps.disk.write_bytes);
+                } else if (max_disk_by_pid.contains(ps.pid)) {
+                    // Zombie/exiting child whose /proc/<pid>/io is already gone.
+                    credit_child_exit(ps.pid);
+                }
+            }
+        }
+        for (pid_t old_pid : alive_prev_pids) {
+            if (!alive_curr_pids.contains(old_pid)) {
+                credit_child_exit(old_pid);
+            }
+        }
+        alive_prev_pids = std::move(alive_curr_pids);
 
         const double ts_rel_ms =
             curr.raw.timestamp_ns >= start_ns_ ? ns_to_ms(curr.raw.timestamp_ns - start_ns_) : 0.0;
@@ -611,8 +699,30 @@ SessionData LabSession::finalize() {
                 pt.active_threads = cpu_d.thread_count;
                 pt.oversub_ratio = cpu_d.oversubscription_ratio;
 
-                const auto disk_d =
+                auto disk_d =
                     metrics::compute_disk_process_delta(prev_it->second.disk, ps.disk);
+                // Deduct I/O inherited from independently tracked children reaped by this parent.
+                if (auto cr_it = pending_reap_credit.find(ps.pid); cr_it != pending_reap_credit.end()) {
+                    auto& cr = cr_it->second;
+                    const auto deduct = [](uint64_t& delta, uint64_t& credit) {
+                        const uint64_t sub = std::min(delta, credit);
+                        delta -= sub;
+                        credit -= sub;
+                    };
+                    deduct(disk_d.rchar_delta_bytes, cr.rchar);
+                    deduct(disk_d.wchar_delta_bytes, cr.wchar);
+                    deduct(disk_d.read_delta_bytes, cr.read);
+                    deduct(disk_d.write_delta_bytes, cr.write);
+                    if (disk_d.duration_s > 0.0) {
+                        disk_d.rchar_kbps = (static_cast<double>(disk_d.rchar_delta_bytes) / 1024.0) / disk_d.duration_s;
+                        disk_d.wchar_kbps = (static_cast<double>(disk_d.wchar_delta_bytes) / 1024.0) / disk_d.duration_s;
+                        disk_d.read_kbps = (static_cast<double>(disk_d.read_delta_bytes) / 1024.0) / disk_d.duration_s;
+                        disk_d.write_kbps = (static_cast<double>(disk_d.write_delta_bytes) / 1024.0) / disk_d.duration_s;
+                    }
+                    if (cr.rchar == 0 && cr.wchar == 0 && cr.read == 0 && cr.write == 0) {
+                        pending_reap_credit.erase(cr_it);
+                    }
+                }
                 pt.io_rchar_kbps = disk_d.rchar_kbps;
                 pt.io_wchar_kbps = disk_d.wchar_kbps;
                 pt.io_read_kbps = disk_d.read_kbps;

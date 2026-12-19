@@ -197,3 +197,65 @@ MM_TEST(timeseries_csv_exports_fault_and_shmem_columns) {
     MM_CHECK(text.find("\"major_faults\"") != std::string::npos);
     std::filesystem::remove_all(out_dir);
 }
+
+MM_TEST(ring_buffer_spills_automatically_without_dropping_samples) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 10;
+    cfg.ring_buffer_capacity = 4;
+    mm::LabSession session("spill_test", cfg);
+    session.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(160));
+    auto data = session.finalize();
+    MM_CHECK(data.dropped_samples == 0);
+    MM_CHECK(data.timeseries.size() >= 10);
+}
+
+MM_TEST(engine_spawn_and_ready_populate_l2_static_pss) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 15;
+    cfg.attach_self = true;
+    mm::LabSession session("l2_test", cfg);
+    session.start();
+    session.emitter().emit(mm::EventKind::EngineSpawn, "engine_init", mm::IsolationLayer::EngineStatic);
+    std::this_thread::sleep_for(std::chrono::milliseconds(70));
+    session.emitter().emit(mm::EventKind::EngineReady, "engine_ready", mm::IsolationLayer::EngineStatic);
+    auto report = mm::analyze_session(session.finalize());
+    MM_CHECK(report.phases.contains("engine_init"));
+    MM_CHECK(report.isolation.l2_engine_static_pss_mb > 0.0);
+}
+
+MM_TEST(missing_budget_phase_fails_explicitly_instead_of_global_fallback) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 20;
+    mm::LabSession session("missing_phase_budget", cfg);
+    session.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    mm::ResourceBudget b;
+    b.name = "decode_budget";
+    b.phase = "nonexistent_phase";
+    b.max_pss_mb = 999999.0;
+    auto report = mm::analyze_session(session.finalize(), {b});
+    MM_CHECK(!report.all_assertions_passed);
+    MM_CHECK(!report.assertions.empty());
+    MM_CHECK(report.assertions[0].metric_name == "phase_missing:nonexistent_phase");
+}
+
+MM_TEST(ndjson_unescapes_newlines_and_tabs_properly) {
+    mm::SessionConfig cfg;
+    cfg.sampling_interval_ms = 20;
+    cfg.attach_self = false;
+    mm::LabSession session("ndjson_escape_test", cfg);
+    session.start();
+    mm::ExternalCommandSpec spec;
+    spec.role = "esc_tool";
+    spec.argv = {
+        "/bin/sh",
+        "-c",
+        "printf '%s\\n' '{\"ev\":\"input.end\",\"input_id\":\"k1\",\"output\":\"line1\\nline2\\tok\",\"e2e_ms\":12.5}' > /proc/self/fd/$MM_EVENT_FD",
+    };
+    const auto res = mm::run_external_command(session, spec);
+    const auto data = session.finalize();
+    MM_CHECK(res.exit_code == 0);
+    MM_CHECK(data.io_records.size() == 1);
+    MM_CHECK(data.io_records[0].output_text == "line1\nline2\tok");
+}

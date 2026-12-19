@@ -144,6 +144,8 @@ bool load_run_summary(const std::string& run_dir,
     const auto [ph_s, ph_e] = find_object_block(text, 0, "phases");
     if (ph_s != std::string::npos) {
         std::size_t cursor = ph_s + 1;
+        double cpu_weighted_sum = 0.0;
+        double cpu_dur_sum = 0.0;
         double cpu_sum = 0.0;
         int cpu_cnt = 0;
         double disk_r_bytes = 0.0;
@@ -159,7 +161,8 @@ bool load_run_summary(const std::string& run_dir,
             if (bs == std::string::npos || be > ph_e) break;
 
             if (phase_name != "baseline") {
-                double pss = 0.0, anon = 0.0, file = 0.0, cpu = 0.0, dr = 0.0, dw = 0.0;
+                double dur = 0.0, pss = 0.0, anon = 0.0, file = 0.0, cpu = 0.0, dr = 0.0, dw = 0.0;
+                find_json_number_in_scope(text, bs, be, "duration_ms", dur);
                 find_json_number_in_scope(text, bs, be, "pss_peak_mb", pss);
                 find_json_number_in_scope(text, bs, be, "pss_anon_peak_mb", anon);
                 find_json_number_in_scope(text, bs, be, "pss_file_peak_mb", file);
@@ -170,6 +173,10 @@ bool load_run_summary(const std::string& run_dir,
                 out.pss_peak_mb = std::max(out.pss_peak_mb, pss);
                 out.pss_anon_peak_mb = std::max(out.pss_anon_peak_mb, anon);
                 out.pss_file_peak_mb = std::max(out.pss_file_peak_mb, file);
+                if (dur > 0.0) {
+                    cpu_weighted_sum += cpu * dur;
+                    cpu_dur_sum += dur;
+                }
                 if (cpu > 0.0) {
                     cpu_sum += cpu;
                     ++cpu_cnt;
@@ -179,7 +186,11 @@ bool load_run_summary(const std::string& run_dir,
             }
             cursor = be;
         }
-        if (cpu_cnt > 0) out.cpu_proc_mean_phys_pct = cpu_sum / static_cast<double>(cpu_cnt);
+        if (cpu_dur_sum > 0.0) {
+            out.cpu_proc_mean_phys_pct = cpu_weighted_sum / cpu_dur_sum;
+        } else if (cpu_cnt > 0) {
+            out.cpu_proc_mean_phys_pct = cpu_sum / static_cast<double>(cpu_cnt);
+        }
         out.disk_read_kb = disk_r_bytes / 1024.0;
         out.disk_write_kb = disk_w_bytes / 1024.0;
     }

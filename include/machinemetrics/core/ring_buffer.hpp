@@ -76,6 +76,10 @@ public:
     [[nodiscard]] bool empty() const noexcept {
         return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire);
     }
+    [[nodiscard]] bool full() const noexcept {
+        const std::size_t head = head_.load(std::memory_order_relaxed);
+        return ((head + 1) & mask_) == tail_.load(std::memory_order_acquire);
+    }
 
 private:
     static std::size_t next_power_of_two(std::size_t v) noexcept {

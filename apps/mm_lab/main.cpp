@@ -17,7 +17,7 @@ void print_usage() {
         << "  mm-lab device [--json] [--mount <path>]\n"
         << "  mm-lab calibrate [--duration-ms <ms>] [--interval-ms <ms>] [--out <dir>]\n"
         << "  mm-lab run --id <name> [--interval-ms <ms>] [--baseline-ms <ms>] [--runs <n>]\n"
-        << "             [--out <dir>] [--split-children] -- <command> [args...]\n"
+        << "             [--ring-capacity <n>] [--out <dir>] [--split-children] -- <command> [args...]\n"
         << "  mm-lab probe --port <p> [--host 127.0.0.1] [--pid <pid>] [--prompt <text>]\n"
         << "               [--system <text>] [--max-tokens <n>] [--temperature <t>]\n"
         << "               [--grammar-file <path>] [--batch] [--embeddings]\n"
@@ -101,6 +101,7 @@ int cmd_run(const std::vector<std::string>& args) {
     uint32_t interval_ms = 25;
     uint32_t baseline_ms = 300;
     uint32_t runs = 1;
+    std::size_t ring_capacity = 16384;
     std::string out_dir;
     bool split_children = false;
     std::vector<std::string> cmd_argv;
@@ -117,6 +118,8 @@ int cmd_run(const std::vector<std::string>& args) {
             baseline_ms = static_cast<uint32_t>(std::stoul(args[++i]));
         } else if (args[i] == "--runs" && i + 1 < args.size()) {
             runs = static_cast<uint32_t>(std::stoul(args[++i]));
+        } else if (args[i] == "--ring-capacity" && i + 1 < args.size()) {
+            ring_capacity = static_cast<std::size_t>(std::stoull(args[++i]));
         } else if (args[i] == "--out" && i + 1 < args.size()) {
             out_dir = args[++i];
         } else if (args[i] == "--split-children") {
@@ -133,6 +136,7 @@ int cmd_run(const std::vector<std::string>& args) {
     const auto device = mm::analyze_device();
     mm::SessionConfig cfg;
     cfg.sampling_interval_ms = interval_ms;
+    cfg.ring_buffer_capacity = ring_capacity;
     cfg.attach_self = false;
     cfg.split_child_programs = split_children;
 
@@ -201,6 +205,7 @@ int cmd_probe(const std::vector<std::string>& args) {
     uint32_t runs = 3;
     uint32_t baseline_ms = 500;
     uint32_t interval_ms = 25;
+    std::size_t ring_capacity = 16384;
     std::string out_dir;
 
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -217,6 +222,7 @@ int cmd_probe(const std::vector<std::string>& args) {
         else if (args[i] == "--runs" && i + 1 < args.size()) runs = static_cast<uint32_t>(std::stoul(args[++i]));
         else if (args[i] == "--baseline-ms" && i + 1 < args.size()) baseline_ms = static_cast<uint32_t>(std::stoul(args[++i]));
         else if (args[i] == "--interval-ms" && i + 1 < args.size()) interval_ms = static_cast<uint32_t>(std::stoul(args[++i]));
+        else if (args[i] == "--ring-capacity" && i + 1 < args.size()) ring_capacity = static_cast<std::size_t>(std::stoull(args[++i]));
         else if (args[i] == "--id" && i + 1 < args.size()) exp_id = args[++i];
         else if (args[i] == "--out" && i + 1 < args.size()) out_dir = args[++i];
         else if (args[i] == "--grammar-file" && i + 1 < args.size()) {
@@ -237,6 +243,7 @@ int cmd_probe(const std::vector<std::string>& args) {
     const auto device = mm::analyze_device();
     mm::SessionConfig cfg;
     cfg.sampling_interval_ms = interval_ms;
+    cfg.ring_buffer_capacity = ring_capacity;
     cfg.attach_self = false;
 
     mm::LabSession session(exp_id, device, cfg);

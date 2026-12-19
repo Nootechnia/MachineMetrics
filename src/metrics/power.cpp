@@ -24,7 +24,7 @@ bool read_u64(const fs::path& p, uint64_t& out) {
 
 }  // namespace
 
-PowerThermalSample sample_power_thermal(const DeviceProfile& profile) {
+PowerThermalSample sample_power_thermal(const DeviceProfile& profile, const GpuSample& gpu) {
     PowerThermalSample sample;
     sample.timestamp_ns = monotonic_now_ns();
 
@@ -42,8 +42,7 @@ PowerThermalSample sample_power_thermal(const DeviceProfile& profile) {
         sample.rapl_readings.push_back(std::move(reading));
     }
 
-    // Also inspect DRM hwmon power and temperature sensors when present.
-    const GpuSample gpu = sample_gpu(profile);
+    // Reuse pre-sampled DRM hwmon power and temperature sensors (no duplicate sysfs scan).
     for (const auto& card : gpu.cards) {
         if (card.power_available) {
             sample.hwmon_power_available = true;
@@ -72,6 +71,10 @@ PowerThermalSample sample_power_thermal(const DeviceProfile& profile) {
     }
 
     return sample;
+}
+
+PowerThermalSample sample_power_thermal(const DeviceProfile& profile) {
+    return sample_power_thermal(profile, sample_gpu(profile));
 }
 
 PowerDelta compute_power_delta(const PowerThermalSample& prev,

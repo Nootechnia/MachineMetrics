@@ -32,6 +32,7 @@ struct PhaseMetricsSummary {
     double cpu_proc_mean_single_pct = 0.0;
     double cpu_proc_peak_single_pct = 0.0;
     double cpu_proc_mean_phys_pct = 0.0;
+    double cpu_proc_peak_phys_pct = 0.0;
     double oversub_peak_ratio = 0.0;
     double pss_peak_mb = 0.0;
     double rss_peak_mb = 0.0;
